@@ -10,7 +10,7 @@
   "author": "The WordPress Contributors",
   "license": "MIT",
   "dependencies": {
-    "axios": "1.20.0",
+    "axios": "1.21.1",
     "node-html-parser": "6.1.11"
   }
 }
