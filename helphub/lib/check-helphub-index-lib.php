@@ -284,12 +284,19 @@ function helphub_index_page_map(array $posts): array {
  * non-empty security fix set within seven calendar days. Date proximity alone
  * is never enough: a maintenance release can sit between the lead and backports.
  *
+ * A major release (an X.Y version) is a wave of one page. That follows from
+ * the version, not from the page's missing credits: backports to older
+ * branches always ship as X.Y.Z releases with pages of their own.
+ *
  * @param array<string,array{content?:string,date_key:?string,fix_set:string[]}> $pages
  * @return string[] Newest first.
  */
 function helphub_index_release_wave(array $pages, string $release): array {
 	if (!isset($pages[$release])) {
 		throw new InvalidArgumentException("No published version page found for {$release}.");
+	}
+	if (1 === preg_match('/^\d+\.\d+$/', $release)) {
+		return array($release);
 	}
 	$lead = $pages[$release];
 	$courtesy = isset($lead['content']) ? helphub_index_courtesy_versions($lead['content']) : array();

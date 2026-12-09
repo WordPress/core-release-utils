@@ -60,6 +60,16 @@ check('Full reconciliation retains older gaps and orphaned rows', array(
 $unknown_wave = array('7.0.2' => array('date_key' => '2026-09-05', 'fix_set' => array()));
 check_throws('An empty fix set cannot prove a release wave', Throwable::class, static fn() => helphub_index_release_wave($unknown_wave, '7.0.2'));
 
+// A major release ships alone, so its wave is its own page even without credits. Same-day pages stay out.
+$major_wave = array(
+	'7.2'   => array('date_key' => '2026-12-08', 'fix_set' => array()),
+	'7.1.6' => array('date_key' => '2026-12-08', 'fix_set' => array()),
+	'7.1.5' => array('date_key' => '2026-11-18', 'fix_set' => array('synthetic fix a')),
+);
+check('A major release is a wave of one page', array('7.2'), helphub_index_release_wave($major_wave, '7.2'));
+check_throws('A minor release without credits still cannot prove a wave', Throwable::class, static fn() => helphub_index_release_wave($major_wave, '7.1.6'));
+check_throws('A major release still needs a published page', Throwable::class, static fn() => helphub_index_release_wave($major_wave, '7.3'));
+
 // The index may already contain the lead. A missing sibling still needs that lead's announcement, while a nearer maintenance post cannot supply it.
 $announcement_pages = array(
 	'6.9.4' => array('date' => 'September 7, 2026', 'date_key' => '2026-09-07', 'fix_set' => array('synthetic fix a')),

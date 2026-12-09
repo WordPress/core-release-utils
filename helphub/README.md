@@ -10,6 +10,17 @@ live credits, keep the versions index current, and draft the published reply.
 live public site. It cannot publish. It creates and edits drafts, and with
 `--published` it corrects the content of live version pages you name.
 
+## Without the manifest
+
+Three tools need no manifest, checkout, or credential. They read only public
+pages, so anyone on the Documentation team can run them:
+
+- `check-helphub-index.php`: is every published version page in the index?
+- `draft-helphub-index-rows.php`: draft the index rows that are missing.
+- `draft-helphub-published-reply.php`: draft the Slack reply once pages are live.
+
+The other tools read the manifest, which comes from the private toolkit (see below).
+
 ## Where the manifest comes from
 
 The private toolkit's `export-helphub-manifest` reads the release scope and the
@@ -496,6 +507,11 @@ scoped to one wave is exactly how the 74 stayed invisible—each wave looked fin
 on its own day. They do not fail the run, because forty orphaned rows inherited
 from years of history would make it red on every release forever, and a gate
 that is always red is a gate nobody reads.
+
+A wave is found from the lead page's courtesy block or its security credits.
+A major release (`--release=7.2`) has neither, and is a wave of one page: its
+version says so, because backports always ship as X.Y.Z releases. A minor
+release with no credits still exits 2 rather than guess.
 
 To reconcile the whole history instead, which fails on any finding:
 
