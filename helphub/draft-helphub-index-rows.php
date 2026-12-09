@@ -37,7 +37,13 @@ try {
 		throw new RuntimeException('Both index articles yielded no version rows; refusing to draft the entire history from an empty result.');
 	}
 	$reconcile = helphub_index_reconcile(array_keys($pages), $indexed);
-	$targets   = $reconcile['missing'];
+	// A known content decision (see HELPHUB_INDEX_KNOWN_EXCEPTIONS), not a gap, as in check-helphub-index.php.
+	$known_split          = helphub_index_split_known($reconcile['missing'], HELPHUB_INDEX_KNOWN_EXCEPTIONS);
+	$reconcile['missing'] = $known_split['rest'];
+	$targets              = $reconcile['missing'];
+	if ($known_split['known']) {
+		fwrite(STDERR, sprintf("Known, not drafted: %s.\n", implode(', ', $known_split['known'])));
+	}
 	if (!$audit) {
 		$wave    = helphub_index_release_wave($pages, (string) $release);
 		$targets = array_values(array_intersect($targets, $wave));
