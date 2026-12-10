@@ -499,6 +499,21 @@ function package_smoke_container_npm_command(
 }
 
 /**
+ * @param array<string,string> $environment
+ * @return array<int,string>
+ */
+function package_smoke_reclaim_command(array $environment, int $user_id, int $group_id): array {
+	$command = array('/usr/bin/env');
+	foreach ($environment as $name => $value) {
+		$command[] = "{$name}={$value}";
+	}
+	return array_merge($command, array(
+		'docker', 'compose', '-f', 'docker-compose.yml', 'run', '--rm', '--no-deps', '-T', '--entrypoint', 'chown',
+		'php', '-R', "{$user_id}:{$group_id}", '/var/www',
+	));
+}
+
+/**
  * @return array{path:string,temporary:bool}
  */
 function package_smoke_prepare_npm_cache(?string $path): array {
@@ -1409,7 +1424,15 @@ function package_smoke_package_run(
 	} finally {
 		try {
 			if (null !== $worktree && null !== $commands) {
-				$cleanup = package_smoke_npm($worktree, $environment, array('run', $commands['clean']));
+				// env:start runs composer as root in the php container; on Linux those files stay root-owned.
+				if ($started && 'Linux' === PHP_OS_FAMILY) {
+					run_command(package_smoke_reclaim_command(
+						$environment,
+						function_exists('posix_geteuid') ? posix_geteuid() : getmyuid(),
+						function_exists('posix_getegid') ? posix_getegid() : getmygid()
+					), $worktree, true);
+				}
+				$cleanup =package_smoke_npm($worktree, $environment, array('run', $commands['clean']));
 				if (0 !== $cleanup['code'] && $started) {
 					foreach ($rows as &$row) {
 						$row['site_up'] = 'fail';

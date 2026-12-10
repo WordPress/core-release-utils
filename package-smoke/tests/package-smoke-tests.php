@@ -267,6 +267,9 @@ check('Container npm runs as the user with the cache mounted', array(
 	'--env', 'HOME=/tmp', '--env', 'PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true', '--env', 'PUPPETEER_SKIP_DOWNLOAD=true', '--env', 'LOCAL_PORT=8889',
 	'node:14-bullseye', 'npm', 'ci',
 ), package_smoke_container_npm_command('/wt', '/cache', array('LOCAL_PORT' => '8889'), array('ci'), 'node:14-bullseye', 'linux/amd64', 501, 20));
+check('Reclaim chowns the worktree back to the user through the branch php service', array(
+	'/usr/bin/env', 'LOCAL_PHP=8.5-fpm', 'docker', 'compose', '-f', 'docker-compose.yml', 'run', '--rm', '--no-deps', '-T', '--entrypoint', 'chown', 'php', '-R', '1001:118', '/var/www',
+), package_smoke_reclaim_command(array('LOCAL_PHP' => '8.5-fpm'), 1001, 118));
 check('Lockfile search finds a nested package', true, package_smoke_lockfile_has_package(array('dependencies' => array('a' => array('dependencies' => array('node-sass' => array('version' => '4.0.0'))))), 'node-sass'));
 check('Lockfile search needs a version', false, package_smoke_lockfile_has_package(array('node-sass' => array()), 'node-sass'));
 check('PHP target uses the release-line matrix', array('floor' => '7.4', 'versions' => array('7.4', '8.4')), package_smoke_php_target(array('7.1' => array('7.4', '8.4')), array('7.1' => '7.4'), '7.1'));
