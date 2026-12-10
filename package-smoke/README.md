@@ -43,7 +43,7 @@ A caller in a private repository keeps the job names, logs and artifacts private
 - Hashes the package zip and compares the md5 with the one published at `<zip URL>.md5`. A different or unreadable published md5 fails the md5 row, so a URL from a host with no `.md5` files always fails. Download such a zip and pass its local path. A local `--package` has no published md5, so the comparison is `n/a`.
 - Fetches the package's `X.Y` branch and trunk from the checkout's origin. The `X.Y` branch, as a temporary worktree, supplies the Docker environment (`env:start`, `env:cli`, `env:clean`). Trunk's `.version-support-php.json` supplies the newest PHP version for that line.
 - Runs `npm ci`, starts the environment, and serves the unzipped package from `package/` in the worktree.
-- Fresh install: `wp core install` on the package, then checks `wp core version`, the home page, and the login form, then runs `functional-smoke.js`.
+- Fresh install: `wp core install` on the package, then checks `wp core version`, the home page, and the login form, then runs the browser walkthrough, `.github/actions/smoke-check/browser-smoke.js` from the checkout's trunk. The walkthrough decides whether the install passed. When it fails, the report gives the problems from its `result.json`.
 - Upgrade: installs the previous zip, then `wp core update` with the package zip and `wp core update-db`, and runs the same checks.
 - A must-use plugin turns off automatic core updates. A row is env-blocked if `version.php` or `wp-settings.php` changed during the run.
 - `--locales` downloads `downloads.wordpress.org/release/{locale}/wordpress-X.Y.Z.zip` and checks that its `$wp_version` and `$wp_local_package` match.
