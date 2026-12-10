@@ -113,7 +113,7 @@ function package_smoke_harness_path(): string {
 	return __DIR__ . '/functional-smoke.js';
 }
 
-function package_smoke_previous_url(string $version): string {
+function package_smoke_previous_url(string $version, ?string $locale = null): string {
 	if (1 !== preg_match('/^(\d+\.\d+)(?:\.(\d+))?$/', $version, $match)) {
 		throw new InvalidArgumentException('Invalid package version.');
 	}
@@ -122,7 +122,9 @@ function package_smoke_previous_url(string $version): string {
 		throw new InvalidArgumentException('Patch 0 has no previous release in its line; supply --previous.');
 	}
 	$previous = $match[1] . (1 === $patch ? '' : '.' . ($patch - 1));
-	return "https://wordpress.org/wordpress-{$previous}.zip";
+	return null === $locale
+		? "https://wordpress.org/wordpress-{$previous}.zip"
+		: 'https://downloads.wordpress.org/release/' . rawurlencode($locale) . "/wordpress-{$previous}.zip";
 }
 
 function package_smoke_version_reported(string $output, string $version): bool {
@@ -144,11 +146,14 @@ function package_smoke_require_older(string $previous, string $version): void {
 }
 
 /**
- * @return array<int,array{arguments:array<int,string>,expects:?string,blocked:bool,retry:bool}>
+ * A localized package installs through wp-admin/install.php, as a browser would: WP-CLI
+ * ignores $wp_local_package, so only the installer sets WPLANG from the package.
+ *
+ * @return array<int,array{arguments:array<int,string>,expects:?string,blocked:bool,retry:bool,browser:bool}>
  */
-function package_smoke_package_steps(string $port, string $installed, ?string $upgrade): array {
-	$step = static fn(array $arguments, ?string $expects = null, bool $blocked = false, bool $retry = false): array
-		=> array('arguments' => $arguments, 'expects' => $expects, 'blocked' => $blocked, 'retry' => $retry);
+function package_smoke_package_steps(string $port, string $installed, ?string $upgrade, ?string $locale = null): array {
+	$step = static fn(array $arguments, ?string $expects = null, bool $blocked = false, bool $retry = false, bool $browser = false): array
+		=> array('arguments' => $arguments, 'expects' => $expects, 'blocked' => $blocked, 'retry' => $retry, 'browser' => $browser);
 	$steps = array(
 		$step(array(
 			'config', 'create', '--dbname=wordpress_develop', '--dbuser=root', '--dbpass=password',
@@ -158,10 +163,10 @@ function package_smoke_package_steps(string $port, string $installed, ?string $u
 		$step(array('config', 'set', 'WP_DEBUG_LOG', 'true', '--raw', '--type=constant'), null, true),
 		$step(array('config', 'set', 'WP_DEBUG_DISPLAY', 'true', '--raw', '--type=constant'), null, true),
 		$step(array('db', 'reset', '--yes', '--defaults'), null, true),
-		$step(array(
+		null === $locale ? $step(array(
 			'core', 'install', "--url=http://localhost:{$port}", '--title=package-smoke',
 			'--admin_user=admin', '--admin_password=password', '--admin_email=test@example.com', '--skip-email',
-		)),
+		)) : $step(array('install.php', 'step=2'), null, false, false, true),
 		$step(array('core', 'version'), $installed),
 	);
 	if (null !== $upgrade) {
@@ -170,23 +175,37 @@ function package_smoke_package_steps(string $port, string $installed, ?string $u
 		$steps[] = $step(array('core', 'update-db'));
 		$steps[] = $step(array('core', 'version'), $upgrade);
 	}
+	if (null !== $locale) {
+		$steps[] = $step(array('option', 'get', 'WPLANG'), $locale);
+	}
 	return $steps;
 }
 
-function package_smoke_locales(array $options): array {
-	if (!isset($options['locales'])) {
+function package_smoke_locales(array $options, string $option = 'locales'): array {
+	if (!isset($options[$option])) {
 		return array();
 	}
-	$locales = array_map('trim', explode(',', $options['locales']));
+	$locales = array_map('trim', explode(',', $options[$option]));
 	foreach ($locales as $locale) {
 		if ('en_US' === $locale) {
-			throw new InvalidArgumentException('--locales cannot include en_US: it has no localized build.');
+			throw new InvalidArgumentException("--{$option} cannot include en_US: it has no localized build.");
 		}
 		if (1 !== preg_match('/^[a-zA-Z][a-zA-Z0-9_@-]*$/', $locale)) {
-			throw new InvalidArgumentException('--locales requires comma-separated locale codes.');
+			throw new InvalidArgumentException("--{$option} requires comma-separated locale codes.");
 		}
 	}
 	return array_values(array_unique($locales));
+}
+
+function package_smoke_locale(array $options): ?string {
+	$locales = package_smoke_locales($options, 'locale');
+	if (!$locales) {
+		return null;
+	}
+	if (1 !== count($locales)) {
+		throw new InvalidArgumentException('--locale takes one locale code.');
+	}
+	return $locales[0];
 }
 
 function package_smoke_locale_row(
@@ -1112,6 +1131,66 @@ function package_smoke_http(string $url, array $needles, int $attempts = 30): ar
 	return array('ok' => false, 'reason' => $last_reason);
 }
 
+/**
+ * @return array{code:int,stdout:string,stderr:string,blocked:bool}
+ */
+function package_smoke_install_result(?int $status, string|false $body): array {
+	if (200 === $status && false !== $body && str_contains($body, 'install-success')) {
+		return array('code' => 0, 'stdout' => '', 'stderr' => '', 'blocked' => false);
+	}
+	$text = false === $body ? '' : trim(preg_replace('/\s+/', ' ', strip_tags($body)) ?? '');
+	return array(
+		'code'    => 1,
+		'stdout'  => '',
+		'stderr'  => 'The installer did not report success (' . (null === $status ? 'no HTTP status' : "HTTP {$status}") . ')'
+			. ('' === $text ? '.' : ': ' . substr($text, 0, 300)),
+		'blocked' => null === $status,
+	);
+}
+
+/**
+ * Submit the installer's form, as a browser would, on a site that has a wp-config.php.
+ *
+ * @return array{code:int,stdout:string,stderr:string,blocked:bool}
+ */
+function package_smoke_browser_install(string $port, int $attempts = 30): array {
+	$context = stream_context_create(
+		array(
+			'http' => array(
+				'method'        => 'POST',
+				'header'        => 'Content-Type: application/x-www-form-urlencoded',
+				'content'       => http_build_query(
+					array(
+						'weblog_title'    => 'package-smoke',
+						'user_name'       => 'admin',
+						'admin_password'  => 'password',
+						'admin_password2' => 'password',
+						'admin_email'     => 'test@example.com',
+					)
+				),
+				'ignore_errors' => true,
+				'timeout'       => 120,
+				'user_agent'    => 'WordPress package smoke',
+			),
+		)
+	);
+	for ($attempt = 1; ; ++$attempt) {
+		$started = microtime(true);
+		$body = @file_get_contents("http://localhost:{$port}/wp-admin/install.php?step=2", false, $context);
+		$status = null;
+		foreach ($http_response_header ?? array() as $header) {
+			if (preg_match('/^HTTP\/\S+\s+(\d{3})/', $header, $match)) {
+				$status = (int) $match[1];
+			}
+		}
+		// Retry only a refused connection: a POST that got no answer may have installed the site.
+		if (null !== $status || $attempt >= $attempts || microtime(true) - $started > 5) {
+			return package_smoke_install_result($status, $body);
+		}
+		sleep(2);
+	}
+}
+
 function package_smoke_write_report(string $path, string $report): void {
 	$directory = dirname($path);
 	if (!is_dir($directory) && !mkdir($directory, 0700, true) && !is_dir($directory)) {
@@ -1190,7 +1269,7 @@ function package_smoke_package_steps_run(
 	foreach ($steps as $step) {
 		$label = implode(' ', array_slice($step['arguments'], 0, 2));
 		for ($attempt = 1; ; ++$attempt) {
-			$result = package_smoke_npm($worktree, $environment, array_merge(
+			$result = $step['browser'] ? package_smoke_browser_install($environment['LOCAL_PORT']) : package_smoke_npm($worktree, $environment, array_merge(
 				array('--silent', 'run', $commands['cli'], '--'),
 				$step['arguments'],
 				array('--path=/var/www/package')
@@ -1203,7 +1282,7 @@ function package_smoke_package_steps_run(
 		}
 		if (0 !== $result['code']) {
 			$reasons[] = "{$label}: " . package_smoke_detail($result, $worktree, $repo);
-			return $step['blocked'] ? 'env-blocked' : 'fail';
+			return $step['blocked'] || ($result['blocked'] ?? false) ? 'env-blocked' : 'fail';
 		}
 		if (1 < $attempt) {
 			$reasons[] = "{$label} succeeded after retry: MySQL was not ready for the WordPress install.";
@@ -1233,7 +1312,12 @@ function package_smoke_package_run(
 	try {
 		$download = $download_directory . '/wordpress-package.zip';
 		copy_package($options['package'], $download);
-		$version = read_package_version($download);
+		$details = read_package_details($download);
+		$version = $details['version'];
+		$locale = package_smoke_locale($options);
+		if (null !== $locale && $locale !== ($details['local_package'] ?? null)) {
+			throw new InvalidArgumentException("The package is not a {$locale} build: its \$wp_local_package is " . ($details['local_package'] ?? 'missing') . '.');
+		}
 		$md5 = md5_file($download);
 		echo "PACKAGE_MD5={$version} {$md5}\n";
 		$md5_row = package_smoke_md5_row(
@@ -1243,7 +1327,7 @@ function package_smoke_package_run(
 			$download . '.md5'
 		);
 		echo 'Package md5 check: ' . strtoupper($md5_row['md5_check']) . ". {$md5_row['reason']}\n";
-		$previous = $options['previous'] ?? package_smoke_previous_url($version);
+		$previous = $options['previous'] ?? package_smoke_previous_url($version, $locale);
 		$target = release_line($version);
 		fetch_target($repo, $target);
 		fetch_target($repo, 'trunk');
@@ -1265,7 +1349,11 @@ function package_smoke_package_run(
 		$previous_package = $worktree . '/wordpress-previous.zip';
 		copy_package($download, $package);
 		copy_package($previous, $previous_package);
-		$previous_version = read_package_version($previous_package);
+		$previous_details = read_package_details($previous_package);
+		$previous_version = $previous_details['version'];
+		if (null !== $locale && $locale !== ($previous_details['local_package'] ?? null)) {
+			throw new InvalidArgumentException("The previous release is not a {$locale} build: its \$wp_local_package is " . ($previous_details['local_package'] ?? 'missing') . '.');
+		}
 		package_smoke_require_older($previous_version, $version);
 		foreach (array('fresh install', "upgrade from {$previous_version}") as $phase) {
 			$rows[] = array(
@@ -1313,7 +1401,7 @@ function package_smoke_package_run(
 				package_smoke_disable_core_updates($worktree . '/package');
 				$verdict = package_smoke_package_steps_run(
 					$worktree, $repo, $environment, $commands,
-					package_smoke_package_steps($port, 0 === $index ? $version : $previous_version, 0 === $index ? null : $version),
+					package_smoke_package_steps($port, 0 === $index ? $version : $previous_version, 0 === $index ? null : $version, $locale),
 					$reasons
 				);
 				if (null !== $verdict) {
@@ -1415,7 +1503,7 @@ function package_smoke_usage(string $script): never {
 	fail(
 		"Usage: {$script} --repository=<owner/name> --checkout=<path> "
 		. '--package=<zip URL or path> --playwright-module=<path> --output=<report.md> '
-		. '[--previous=<zip URL or path>] [--locales=<codes>] [--npm-cache=<path>] [--port=<port>] [--verbose]'
+		. '[--previous=<zip URL or path>] [--locale=<code>] [--locales=<codes>] [--npm-cache=<path>] [--port=<port>] [--verbose]'
 	);
 }
 
@@ -1423,7 +1511,7 @@ function package_smoke_help(string $script): string {
 	return <<<HELP
 Usage: {$script} --repository=<owner/name> --checkout=<path>
        --package=<zip URL or path> --playwright-module=<path> --output=<report.md>
-       [--previous=<zip URL or path>] [--locales=<codes>] [--npm-cache=<path>] [--port=<port>] [--verbose]
+       [--previous=<zip URL or path>] [--locale=<code>] [--locales=<codes>] [--npm-cache=<path>] [--port=<port>] [--verbose]
 
 Test one built WordPress zip. Uses the release line's develop Docker
 environment, newest supported PHP, functional smoke, and Markdown report. Runs
@@ -1450,6 +1538,9 @@ Optional:
                              The default subtracts one patch: patch 1 uses wordpress-X.Y.zip;
                              patch 0 requires --previous. The previous release must be older
                              than the package. The package's own URL is never guessed.
+  --locale=<code>            The package is the localized build for this locale. Installs through
+                             wp-admin/install.php instead of WP-CLI, checks that WPLANG is the
+                             locale after each row, and upgrades from the previous localized zip.
   --locales=<codes>          Check localized downloads for matching version and locale.
   --npm-cache=<path>         Reuse a persistent npm download cache across runs.
   --port=<port>              Override the branch's localhost port.
@@ -1465,7 +1556,7 @@ HELP;
 
 function main(array $argv): int {
 	$options = cli_options($argv, array(
-		'repository:', 'checkout:', 'package:', 'locales:', 'previous:', 'playwright-module:', 'output:',
+		'repository:', 'checkout:', 'package:', 'locale:', 'locales:', 'previous:', 'playwright-module:', 'output:',
 		'npm-cache:', 'port:', 'verbose', 'help',
 	));
 	if (isset($options['help'])) {
@@ -1474,6 +1565,7 @@ function main(array $argv): int {
 	}
 	try {
 		package_smoke_locales($options);
+		package_smoke_locale($options);
 	} catch (Throwable $error) {
 		fail($error->getMessage());
 	}

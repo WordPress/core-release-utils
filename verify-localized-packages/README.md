@@ -17,6 +17,8 @@ Exit 0 when every file exists. Exit 2 when a file is missing or could not be che
 
 The `Release checks: Localized packages` workflow (`.github/workflows/localized-packages.yml`) runs this tool. Start it by hand after auto-updates are on. Inputs: `versions`, `locales` and `timeout` (default `3h`; `0` checks once).
 
+Next to the check, a `localized-install` job runs `package-smoke --locale` on each localized zip for each version: a fresh install and an upgrade, in that language. Each job waits only for its own zip, up to `timeout`. It installs de_DE, fr_FR, it_IT, ja and ckb (right-to-left), or the `locales` input when given. It skips X.Y and X.Y.0 versions, because package-smoke needs `--previous` for them.
+
 ## How it works
 
 - A meta.wordpress.org job builds the files 1–3 hours after the en_US package. It fails silently for some locales.
