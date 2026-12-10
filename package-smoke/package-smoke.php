@@ -109,8 +109,18 @@ function load_release_line_matrix(string $repo, string $release_line): array {
 	return $matrix;
 }
 
-function package_smoke_harness_path(): string {
-	return __DIR__ . '/functional-smoke.js';
+/** Write trunk's browser walkthrough, which the smoke-check action also runs, to $directory. */
+function package_smoke_write_walkthrough(string $repo, string $directory): string {
+	$file = '.github/actions/smoke-check/browser-smoke.js';
+	$show = run_command(array('git', 'show', "refs/remotes/origin/trunk:{$file}"), $repo, true);
+	if (0 !== $show['code']) {
+		throw new RuntimeException("Unable to read {$file} from trunk: " . trim($show['stderr']));
+	}
+	$path = $directory . '/browser-smoke.js';
+	if (false === file_put_contents($path, $show['stdout'])) {
+		throw new RuntimeException("Unable to write {$path}.");
+	}
+	return $path;
 }
 
 function package_smoke_previous_url(string $version, ?string $locale = null): string {
@@ -687,78 +697,22 @@ function package_smoke_preserve_artifacts(string $status, string $source, string
 }
 
 /**
- * @return array{ok:bool,reason:string,ignored?:int}
+ * Match the exit code of browser-smoke.js with the verdict it writes to result.json.
+ *
+ * @return list<string>|null The problems, empty on a pass. Null when the two do not agree, so the walkthrough crashed.
  */
-function package_smoke_functional_result(string $path): array {
-	if (!is_file($path)) {
-		return array('ok' => false, 'reason' => 'The functional smoke did not write result.json.');
+function package_smoke_functional_problems(int $code, string $path): ?array {
+	$content = @file_get_contents($path);
+	$result = false === $content ? null : json_decode($content, true);
+	$ok = is_array($result) ? ($result['ok'] ?? null) : null;
+	if (0 === $code && true === $ok) {
+		return array();
 	}
-	$content = file_get_contents($path);
-	if (false === $content) {
-		return array('ok' => false, 'reason' => 'The functional smoke result could not be read.');
+	$problems = 1 === $code && false === $ok ? ($result['problems'] ?? null) : null;
+	if (!is_array($problems) || !$problems || !array_is_list($problems) || array_filter($problems, static fn(mixed $problem): bool => !is_string($problem))) {
+		return null;
 	}
-	try {
-		$result = json_decode($content, true, 512, JSON_THROW_ON_ERROR);
-	} catch (JsonException) {
-		return array('ok' => false, 'reason' => 'The functional smoke result was not valid JSON.');
-	}
-	if (!is_array($result)) {
-		return array('ok' => false, 'reason' => 'The functional smoke result was not an object.');
-	}
-	$problems = array();
-	$ignored = 0;
-	if (true !== ($result['login']['logged_in'] ?? false)) {
-		$problems[] = 'admin login failed';
-	}
-	if (true !== ($result['logout']['confirmed'] ?? false)) {
-		$problems[] = 'logout was not confirmed';
-	}
-	if (!isset($result['flows']) || !is_array($result['flows']) || !$result['flows']) {
-		$problems[] = 'no page flows were recorded';
-	} else {
-		foreach ($result['flows'] as $flow) {
-			if (!is_array($flow)) {
-				$problems[] = 'a page flow had an invalid result';
-				continue;
-			}
-			$slug = is_string($flow['slug'] ?? null) ? $flow['slug'] : 'unknown page';
-			$ignored += is_int($flow['ignored_console_errors'] ?? null) ? max(0, $flow['ignored_console_errors']) : 0;
-			$verdict = $flow['verdict'] ?? null;
-			if ('OK' !== $verdict) {
-				$problems[] = "{$slug} returned " . (is_string($verdict) ? $verdict : 'an unknown verdict');
-			}
-			if (0 !== ($flow['console_errors'] ?? 0)) {
-				$messages = is_array($flow['console_error_messages'] ?? null)
-					? array_values(array_filter($flow['console_error_messages'], 'is_string'))
-					: array();
-				$detail = $messages ? ': ' . implode(' | ', array_slice($messages, 0, 3)) : '';
-				$problems[] = "{$slug} logged console errors{$detail}";
-				$script_failures = $flow['script_failures'] ?? array();
-				foreach (is_array($script_failures) ? $script_failures : array(null) as $script_failure) {
-					$fields = is_array($script_failure) ? array_map(
-						static fn(string $key): mixed => $script_failure[$key] ?? null,
-						array('url', 'status', 'content_type')
-					) : array();
-					if (array(true, true, true) !== array_map('is_scalar', $fields)) {
-						$problems[] = "{$slug} recorded an invalid script failure";
-						continue;
-					}
-					$problems[] = "{$slug} script response: {$fields[0]} ({$fields[1]} {$fields[2]})";
-				}
-			}
-		}
-	}
-	if (!empty($result['new_fatals'])) {
-		$problems[] = 'debug.log recorded a new PHP fatal';
-	}
-	if ($problems) {
-		return array('ok' => false, 'reason' => implode('; ', array_unique($problems)) . '.');
-	}
-	if ($ignored > 0) {
-		$noun = 1 === $ignored ? 'error' : 'errors';
-		return array('ok' => true, 'ignored' => $ignored, 'reason' => "All functional page flows passed; ignored {$ignored} known unload policy {$noun}.");
-	}
-	return array('ok' => true, 'reason' => 'All functional page flows passed.');
+	return $problems;
 }
 
 function package_smoke_status(array $row): string {
@@ -1208,7 +1162,7 @@ function package_smoke_functional(
 	string $port,
 	string $wp_dir,
 	string $playwright_module,
-	string $functional_runner,
+	string $walkthrough,
 	string $functional_directory,
 	string $artifact_directory,
 	array &$row,
@@ -1222,12 +1176,20 @@ function package_smoke_functional(
 			"PW_PATH={$playwright_module}",
 			"DEBUG_LOG={$worktree}/{$wp_dir}/wp-content/debug.log",
 			'SMOKE_IGNORE_UNLOAD_POLICY=' . (package_smoke_ignores_unload_policy($version) ? '1' : '0'),
-			'node', $functional_runner, $functional_directory,
+			'SMOKE_IGNORE_SYNC_XHR=' . ('5.2' === release_line($version) ? '1' : '0'),
+			'SMOKE_IGNORE_FIND_TEMPLATE=' . ('6.0' === release_line($version) ? '1' : '0'),
+			'node', $walkthrough, $functional_directory,
 		),
 		$worktree,
 		true
 	);
-	if (0 !== $functional['code']) {
+	$problems = package_smoke_functional_problems($functional['code'], $functional_directory . '/result.json');
+	if (array() === $problems) {
+		$row['e2e_smoke'] = 'pass';
+	} elseif (null !== $problems) {
+		$row['e2e_smoke'] = 'fail';
+		$reasons[] = 'Functional smoke: ' . implode('; ', $problems) . '.';
+	} else {
 		$functional_environment_condition = package_smoke_e2e_environment_condition($functional);
 		if (null !== $functional_environment_condition) {
 			$row['e2e_smoke'] = 'env-blocked';
@@ -1235,12 +1197,6 @@ function package_smoke_functional(
 		} else {
 			$row['e2e_smoke'] = 'fail';
 			$reasons[] = 'Functional smoke: ' . package_smoke_detail($functional, $worktree, $repo);
-		}
-	} else {
-		$functional_result = package_smoke_functional_result($functional_directory . '/result.json');
-		$row['e2e_smoke'] = $functional_result['ok'] ? 'pass' : 'fail';
-		if (!$functional_result['ok'] || 0 < ($functional_result['ignored'] ?? 0)) {
-			$reasons[] = 'Functional smoke: ' . $functional_result['reason'];
 		}
 	}
 	$reasons = array_merge($reasons, package_smoke_preserve_artifacts($row['e2e_smoke'], $functional_directory, $artifact_directory));
@@ -1298,8 +1254,7 @@ function package_smoke_package_steps_run(
 function package_smoke_package_run(
 	string $repo,
 	array $options,
-	string $playwright_module,
-	string $functional_runner
+	string $playwright_module
 ): array {
 	$download_directory = temporary_worktree('wp-package-ui-download');
 	$worktree = null;
@@ -1331,6 +1286,7 @@ function package_smoke_package_run(
 		$target = release_line($version);
 		fetch_target($repo, $target);
 		fetch_target($repo, 'trunk');
+		$walkthrough = package_smoke_write_walkthrough($repo, $download_directory);
 		$php = package_smoke_php_target(
 			package_smoke_php_versions($repo, 'trunk'),
 			package_smoke_php_floors($repo, 'trunk'),
@@ -1419,7 +1375,7 @@ function package_smoke_package_run(
 				}
 				$row['site_up'] = 'pass';
 				package_smoke_functional(
-					$version, $worktree, $repo, $port, 'package', $playwright_module, $functional_runner,
+					$version, $worktree, $repo, $port, 'package', $playwright_module, $walkthrough,
 					$worktree . '/.package-functional-' . $index,
 					package_smoke_artifact_directory($options['output'], $version . '-' . $index), $row, $reasons
 				);
@@ -1607,11 +1563,7 @@ function main(array $argv): int {
 		if (false === $playwright_module || !is_dir($playwright_module) || !is_file($playwright_module . '/package.json')) {
 			throw new InvalidArgumentException("Standalone Playwright module is missing: {$options['playwright-module']}");
 		}
-		$functional_runner = package_smoke_harness_path();
-		if (!is_file($functional_runner)) {
-			throw new RuntimeException('The functional smoke harness is missing from the tool.');
-		}
-		$result = package_smoke_package_run($repo, $options, $playwright_module, $functional_runner);
+		$result = package_smoke_package_run($repo, $options, $playwright_module);
 		$generated = (new DateTimeImmutable('now', new DateTimeZone('America/Phoenix')))->format('Y-m-d H:i T');
 		$elapsed_seconds = (int) round((hrtime(true) - $run_started_at) / 1_000_000_000);
 		package_smoke_write_report($options['output'], package_smoke_render_report(

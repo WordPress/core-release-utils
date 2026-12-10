@@ -239,30 +239,24 @@ check('No fatal gives no reason', '', package_smoke_first_fatal_reason(array()))
 
 $result_dir = sys_get_temp_dir() . '/package-smoke-result-' . bin2hex(random_bytes(4));
 mkdir($result_dir);
-$flow = array('slug' => '01-home', 'verdict' => 'OK', 'console_errors' => 0);
-$functional = static function (array $data) use ($result_dir): array {
+$problems = static function (int $code, mixed $data) use ($result_dir): ?array {
 	file_put_contents($result_dir . '/result.json', json_encode($data));
-	return package_smoke_functional_result($result_dir . '/result.json');
+	return package_smoke_functional_problems($code, $result_dir . '/result.json');
 };
-check('A clean walkthrough passes', array('ok' => true, 'reason' => 'All functional page flows passed.'), $functional(array('login' => array('logged_in' => true), 'logout' => array('confirmed' => true), 'flows' => array($flow))));
-check('Ignored unload policy errors are counted on a pass', array('ok' => true, 'ignored' => 8, 'reason' => 'All functional page flows passed; ignored 8 known unload policy errors.'),
-	$functional(array('login' => array('logged_in' => true), 'logout' => array('confirmed' => true), 'flows' => array(array('ignored_console_errors' => 3) + $flow, array('ignored_console_errors' => 5) + $flow))));
-check('Zero ignored errors keep the default reason', array('ok' => true, 'reason' => 'All functional page flows passed.'),
-	$functional(array('login' => array('logged_in' => true), 'logout' => array('confirmed' => true), 'flows' => array(array('ignored_console_errors' => 0) + $flow))));
-check('Failed login, fatal page, and logged fatal are all named', array('ok' => false, 'reason' => 'admin login failed; 01-home returned FATAL; debug.log recorded a new PHP fatal.'),
-	$functional(array('login' => array('logged_in' => false), 'logout' => array('confirmed' => true), 'flows' => array(array('verdict' => 'FATAL') + $flow), 'new_fatals' => array('PHP Fatal error: x'))));
-check('No flows fails', array('ok' => false, 'reason' => 'no page flows were recorded.'), $functional(array('login' => array('logged_in' => true), 'logout' => array('confirmed' => true), 'flows' => array())));
+check('Exit 0 with a passed verdict passes', array(), $problems(0, array('ok' => true, 'problems' => array())));
+check('Exit 0 with a failed verdict is a crash', null, $problems(0, array('ok' => false, 'problems' => array('x'))));
+check('Exit 1 with a failed verdict gives its problems', array('admin login failed', '01-home returned FATAL'), $problems(1, array('ok' => false, 'problems' => array('admin login failed', '01-home returned FATAL'))));
+check('Exit 1 with a passed verdict is a crash', null, $problems(1, array('ok' => true, 'problems' => array())));
+check('Exit 2 with a failed verdict is a crash', null, $problems(2, array('ok' => false, 'problems' => array('x'))));
+check('A failed verdict without problems is a crash', null, $problems(1, array('ok' => false, 'problems' => array())));
+check('A result without a verdict is a crash', null, $problems(0, array('problems' => array())));
+check('Problems that are not strings are a crash', null, $problems(1, array('ok' => false, 'problems' => array(array('x')))));
+check('A result that is not an object is a crash', null, $problems(0, 'x'));
+file_put_contents($result_dir . '/result.json', '{');
+check('Invalid JSON is a crash', null, package_smoke_functional_problems(0, $result_dir . '/result.json'));
 unlink($result_dir . '/result.json');
-check('Missing result.json fails', 'The functional smoke did not write result.json.', package_smoke_functional_result($result_dir . '/result.json')['reason']);
-$bad_shapes = $functional(array('login' => array('logged_in' => true), 'logout' => array('confirmed' => true), 'flows' => array(
-	array('slug' => 'a', 'verdict' => array('x'), 'console_errors' => 0),
-	array('slug' => 'b', 'verdict' => 'OK', 'console_errors' => 1, 'console_error_messages' => 'oops', 'script_failures' => array('bad')),
-	array('slug' => 'c', 'verdict' => 'OK', 'console_errors' => 1, 'script_failures' => 'bad'),
-	array('slug' => 'd', 'verdict' => 'OK', 'console_errors' => 1, 'script_failures' => array(array('url' => 'u.js', 'status' => 404, 'content_type' => 'text/html'))),
-)));
-check('Damaged result.json fails each row with a clear reason', array('ok' => false, 'reason' => 'a returned an unknown verdict; b logged console errors; b recorded an invalid script failure; c logged console errors; c recorded an invalid script failure; d logged console errors; d script response: u.js (404 text/html).'), $bad_shapes);
-check('An unchecked page fails', false, $functional(array('login' => array('logged_in' => true), 'logout' => array('confirmed' => true), 'flows' => array(array('verdict' => 'UNCHECKED') + $flow)))['ok']);
-unlink($result_dir . '/result.json');
+check('Exit 0 with no result.json is a crash', null, package_smoke_functional_problems(0, $result_dir . '/result.json'));
+check('Exit 1 with no result.json is a crash', null, package_smoke_functional_problems(1, $result_dir . '/result.json'));
 rmdir($result_dir);
 
 check('Host npm keeps its own cache without --npm-cache', array('A' => '1'), package_smoke_host_npm_environment(array('A' => '1'), array('path' => '/tmp/x', 'temporary' => true)));
