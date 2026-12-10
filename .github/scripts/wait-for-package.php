@@ -12,13 +12,15 @@ function wait_for_package_duration(string $text): int {
 	return (int) $match[1] * array('' => 1, 's' => 1, 'm' => 60, 'h' => 3600)[$match[2]];
 }
 
-function wait_for_package_url(string $version): string {
-	return "https://wordpress.org/wordpress-{$version}.zip";
+function wait_for_package_url(string $version, ?string $locale = null): string {
+	return null === $locale
+		? "https://wordpress.org/wordpress-{$version}.zip"
+		: 'https://downloads.wordpress.org/release/' . rawurlencode($locale) . "/wordpress-{$version}.zip";
 }
 
 /** Return null when the zip is ready, or the URL and result that should be retried. */
-function check_package_ready(string $version, string $directory, callable $fetch): ?array {
-	$zip_url = wait_for_package_url($version);
+function check_package_ready(string $version, string $directory, callable $fetch, ?string $locale = null): ?array {
+	$zip_url = wait_for_package_url($version, $locale);
 	$md5_url = $zip_url . '.md5';
 	$zip      = $directory . '/wordpress.zip';
 	$md5      = $directory . '/wordpress.zip.md5';
@@ -51,7 +53,7 @@ function check_package_ready(string $version, string $directory, callable $fetch
 	return null;
 }
 
-function wait_for_package(string $version, int $timeout, int $interval, array $io = array()): void {
+function wait_for_package(string $version, int $timeout, int $interval, array $io = array(), ?string $locale = null): void {
 	$io += array(
 		'fetch'    => static fn(string $url, string $destination): mixed => copy_package($url, $destination, 1, 0),
 		'now'      => static fn(): float => microtime(true),
@@ -62,9 +64,9 @@ function wait_for_package(string $version, int $timeout, int $interval, array $i
 	$started   = $io['now']();
 	try {
 		while (true) {
-			$result = check_package_ready($version, $directory, $io['fetch']);
+			$result = check_package_ready($version, $directory, $io['fetch'], $locale);
 			if (null === $result) {
-				$io['progress']("Package {$version} is ready: " . wait_for_package_url($version));
+				$io['progress']("Package {$version} is ready: " . wait_for_package_url($version, $locale));
 				return;
 			}
 			$elapsed = $io['now']() - $started;
@@ -81,17 +83,24 @@ function wait_for_package(string $version, int $timeout, int $interval, array $i
 }
 
 function wait_for_package_main(array $argv): int {
-	$options = parse_cli_options($argv, array('version:', 'timeout:', 'interval:'));
+	$options = parse_cli_options($argv, array('version:', 'locale:', 'timeout:', 'interval:'));
 	$version = $options['version'] ?? '';
 	if (1 !== preg_match('/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/', $version)) {
 		throw new InvalidArgumentException("Bad version: '{$version}'. Use X.Y.Z.");
+	}
+	$locale = $options['locale'] ?? null;
+	if (null !== $locale && 1 !== preg_match('/^[a-zA-Z][a-zA-Z0-9_@-]*$/', $locale)) {
+		throw new InvalidArgumentException("Bad locale: '{$locale}'.");
+	}
+	if ('en_US' === $locale) {
+		throw new InvalidArgumentException('en_US has no localized build. Leave out --locale.');
 	}
 	$timeout  = wait_for_package_duration($options['timeout'] ?? '3h');
 	$interval = wait_for_package_duration($options['interval'] ?? '60s');
 	if ($interval < 1) {
 		throw new InvalidArgumentException('--interval must be at least 1s.');
 	}
-	wait_for_package($version, $timeout, $interval);
+	wait_for_package($version, $timeout, $interval, array(), $locale);
 	return 0;
 }
 

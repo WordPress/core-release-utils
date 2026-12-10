@@ -23,6 +23,7 @@ function package_fetcher(array $results, array &$trace): callable {
 		if (++$trace['calls'] > 20) {
 			throw new LogicException('The fake fetcher was called more than 20 times.');
 		}
+		$trace['urls'][] = $url;
 		$is_md5 = str_ends_with($url, $md5_suffix);
 		if ($is_md5) {
 			++$trace['attempts'];
@@ -41,11 +42,11 @@ function package_fetcher(array $results, array &$trace): callable {
 	};
 }
 
-function run_wait(array $results, int $timeout = 120, int $interval = 60, mixed &$trace = null): array {
+function run_wait(array $results, int $timeout = 120, int $interval = 60, mixed &$trace = null, ?string $locale = null): array {
 	$clock = 0;
 	$lines = array();
 	$error = null;
-	$trace = array('calls' => 0, 'attempts' => 0, 'zip_fetches' => 0, 'sleeps' => array(), 'clock_reads' => 0);
+	$trace = array('calls' => 0, 'attempts' => 0, 'zip_fetches' => 0, 'sleeps' => array(), 'clock_reads' => 0, 'urls' => array());
 	try {
 		wait_for_package('7.1.5', $timeout, $interval, array(
 			'fetch'    => package_fetcher($results, $trace),
@@ -62,7 +63,7 @@ function run_wait(array $results, int $timeout = 120, int $interval = 60, mixed 
 			'progress' => static function (string $line) use (&$lines): void {
 				$lines[] = $line;
 			},
-		));
+		), $locale);
 	} catch (RuntimeException $caught) {
 		$error = $caught->getMessage();
 	}
@@ -76,6 +77,22 @@ check('A 404 is retried until ready', array(2, null, true), array($after_404[0],
 $after_mismatch = run_wait(array('mismatch', 'ready'));
 check('An md5 mismatch is retried until ready', array(2, null, true), array($after_mismatch[0], $after_mismatch[2], str_contains($after_mismatch[1][0], 'md5 mismatch')));
 $timeout = run_wait(array('404'), 120);
+check('A localized package waits for its localized zip', 'https://downloads.wordpress.org/release/de_DE/wordpress-7.1.5.zip', wait_for_package_url('7.1.5', 'de_DE'));
+check('No locale waits for the en_US zip', 'https://wordpress.org/wordpress-7.1.5.zip', wait_for_package_url('7.1.5'));
+run_wait(array('ready'), 120, 60, $localized_trace, 'de_DE');
+check('A localized wait fetches the localized md5 and zip', array(
+	'https://downloads.wordpress.org/release/de_DE/wordpress-7.1.5.zip.md5',
+	'https://downloads.wordpress.org/release/de_DE/wordpress-7.1.5.zip',
+), $localized_trace['urls']);
+foreach (array('de DE', 'x;rm', '', 'en_US') as $bad_locale) {
+	$bad_error = null;
+	try {
+		wait_for_package_main(array('wait-for-package.php', '--version=7.1.5', "--locale={$bad_locale}", '--timeout=0'));
+	} catch (InvalidArgumentException $caught) {
+		$bad_error = $caught;
+	}
+	check("--locale={$bad_locale} is refused before any request", true, null !== $bad_error);
+}
 check('A timeout names the version URL and last result', array(3, true, true, true), array($timeout[0], str_contains((string) $timeout[2], '7.1.5'), str_contains((string) $timeout[2], wait_for_package_url('7.1.5')), str_contains((string) $timeout[2], 'Last result: HTTP 404')));
 $once = run_wait(array('404'), 0);
 check('Timeout zero checks once', array(1, 0, true), array($once[0], count($once[1]), null !== $once[2]));
