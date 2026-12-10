@@ -678,14 +678,18 @@ function package_smoke_preserve_artifacts(string $status, string $source, string
 }
 
 /**
- * Read the problems that browser-smoke.js writes to result.json before it exits 1.
+ * Match the exit code of browser-smoke.js with the verdict it writes to result.json.
  *
- * @return list<string>|null Null when result.json holds no failed verdict, so the walkthrough crashed.
+ * @return list<string>|null The problems, empty on a pass. Null when the two do not agree, so the walkthrough crashed.
  */
-function package_smoke_functional_problems(string $path): ?array {
+function package_smoke_functional_problems(int $code, string $path): ?array {
 	$content = @file_get_contents($path);
 	$result = false === $content ? null : json_decode($content, true);
-	$problems = is_array($result) && false === ($result['ok'] ?? null) ? ($result['problems'] ?? null) : null;
+	$ok = is_array($result) ? ($result['ok'] ?? null) : null;
+	if (0 === $code && true === $ok) {
+		return array();
+	}
+	$problems = 1 === $code && false === $ok ? ($result['problems'] ?? null) : null;
 	if (!is_array($problems) || !$problems || !array_is_list($problems) || array_filter($problems, static fn(mixed $problem): bool => !is_string($problem))) {
 		return null;
 	}
@@ -1100,8 +1104,8 @@ function package_smoke_functional(
 		$worktree,
 		true
 	);
-	$problems = 1 === $functional['code'] ? package_smoke_functional_problems($functional_directory . '/result.json') : null;
-	if (0 === $functional['code']) {
+	$problems = package_smoke_functional_problems($functional['code'], $functional_directory . '/result.json');
+	if (array() === $problems) {
 		$row['e2e_smoke'] = 'pass';
 	} elseif (null !== $problems) {
 		$row['e2e_smoke'] = 'fail';

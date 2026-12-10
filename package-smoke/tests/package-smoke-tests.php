@@ -216,20 +216,24 @@ check('No fatal gives no reason', '', package_smoke_first_fatal_reason(array()))
 
 $result_dir = sys_get_temp_dir() . '/package-smoke-result-' . bin2hex(random_bytes(4));
 mkdir($result_dir);
-$problems = static function (mixed $data) use ($result_dir): ?array {
+$problems = static function (int $code, mixed $data) use ($result_dir): ?array {
 	file_put_contents($result_dir . '/result.json', json_encode($data));
-	return package_smoke_functional_problems($result_dir . '/result.json');
+	return package_smoke_functional_problems($code, $result_dir . '/result.json');
 };
-check('A failed walkthrough gives its problems', array('admin login failed', '01-home returned FATAL'), $problems(array('ok' => false, 'problems' => array('admin login failed', '01-home returned FATAL'))));
-check('A passed result has no problems to report', null, $problems(array('ok' => true, 'problems' => array())));
-check('A failed verdict without problems is a crash', null, $problems(array('ok' => false, 'problems' => array())));
-check('A result without a verdict is a crash', null, $problems(array('problems' => array('x'))));
-check('Problems that are not strings are a crash', null, $problems(array('ok' => false, 'problems' => array(array('x')))));
-check('A result that is not an object is a crash', null, $problems('x'));
+check('Exit 0 with a passed verdict passes', array(), $problems(0, array('ok' => true, 'problems' => array())));
+check('Exit 0 with a failed verdict is a crash', null, $problems(0, array('ok' => false, 'problems' => array('x'))));
+check('Exit 1 with a failed verdict gives its problems', array('admin login failed', '01-home returned FATAL'), $problems(1, array('ok' => false, 'problems' => array('admin login failed', '01-home returned FATAL'))));
+check('Exit 1 with a passed verdict is a crash', null, $problems(1, array('ok' => true, 'problems' => array())));
+check('Exit 2 with a failed verdict is a crash', null, $problems(2, array('ok' => false, 'problems' => array('x'))));
+check('A failed verdict without problems is a crash', null, $problems(1, array('ok' => false, 'problems' => array())));
+check('A result without a verdict is a crash', null, $problems(0, array('problems' => array())));
+check('Problems that are not strings are a crash', null, $problems(1, array('ok' => false, 'problems' => array(array('x')))));
+check('A result that is not an object is a crash', null, $problems(0, 'x'));
 file_put_contents($result_dir . '/result.json', '{');
-check('Invalid JSON is a crash', null, package_smoke_functional_problems($result_dir . '/result.json'));
+check('Invalid JSON is a crash', null, package_smoke_functional_problems(0, $result_dir . '/result.json'));
 unlink($result_dir . '/result.json');
-check('A missing result.json is a crash', null, package_smoke_functional_problems($result_dir . '/result.json'));
+check('Exit 0 with no result.json is a crash', null, package_smoke_functional_problems(0, $result_dir . '/result.json'));
+check('Exit 1 with no result.json is a crash', null, package_smoke_functional_problems(1, $result_dir . '/result.json'));
 rmdir($result_dir);
 
 check('Host npm keeps its own cache without --npm-cache', array('A' => '1'), package_smoke_host_npm_environment(array('A' => '1'), array('path' => '/tmp/x', 'temporary' => true)));
