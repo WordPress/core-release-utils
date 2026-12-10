@@ -1,4 +1,5 @@
-# Checks that the language packs and localized zips exist for each locale. Start it after auto-updates are on.
+# Checks that the language packs and localized zips exist for each locale, then installs a few localized zips.
+# Start it after auto-updates are on.
 name: "Release checks: Localized packages"
 
 on:
@@ -9,7 +10,7 @@ on:
         required: true
         type: string
       locales:
-        description: 'Comma-separated locales to check instead of the expected list, for example it_IT,fr_FR'
+        description: 'Comma-separated locales to check and install instead of the defaults, for example it_IT,fr_FR'
         required: false
         type: string
       timeout:
@@ -29,6 +30,9 @@ jobs:
   verify-localized-packages:
     name: Verify localized packages
     runs-on: ubuntu-latest
+    outputs:
+      versions: ${{ steps.install.outputs.versions }}
+      locales: ${{ steps.install.outputs.locales }}
     env:
       VERSIONS: ${{ inputs.versions }}
       LOCALES: ${{ inputs.locales }}
@@ -42,7 +46,17 @@ jobs:
           php-version: '8.1'
           coverage: none
       - name: Check the inputs
+        id: inputs
         run: php .github/scripts/check-inputs.php
+      - name: List the zips to install
+        id: install
+        env:
+          LIST: ${{ steps.inputs.outputs.list }}
+        run: |
+          # package-smoke needs --previous for X.Y and X.Y.0, which this workflow does not pass.
+          echo "versions=$(jq -c 'map(select(test("^[0-9]+\\.[0-9]+\\.[1-9][0-9]*$")))' <<< "$LIST")" >> "$GITHUB_OUTPUT"
+          # ckb is right-to-left and has had a zip for every recent release.
+          echo "locales=$(jq -cn --arg list "${LOCALES:-de_DE,fr_FR,it_IT,ja,ckb}" '$list | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != "")) | unique')" >> "$GITHUB_OUTPUT"
       - name: Run verify-localized-packages
         id: run
         run: |
@@ -57,3 +71,59 @@ jobs:
             awk '/^-+$/ { tail = ""; next } { tail = tail $0 "\n" } END { printf "%s", tail }' "$RUNNER_TEMP/output.log"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  localized-install:
+    name: Install ${{ matrix.locale }} ${{ matrix.version }}
+    needs: verify-localized-packages
+    # Runs even when another locale's zip is missing: each matrix job checks only its own zip.
+    if: ${{ !cancelled() && !contains(fromJSON('["", "[]"]'), needs.verify-localized-packages.outputs.versions) && !contains(fromJSON('["", "[]"]'), needs.verify-localized-packages.outputs.locales) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.verify-localized-packages.outputs.versions) }}
+        locale: ${{ fromJSON(needs.verify-localized-packages.outputs.locales) }}
+    env:
+      VERSION: ${{ matrix.version }}
+      LOCALE: ${{ matrix.locale }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.1'
+          extensions: zip
+          coverage: none
+      - name: Clone wordpress-develop
+        run: git clone --quiet --filter=blob:none https://github.com/WordPress/wordpress-develop.git "$RUNNER_TEMP/wordpress-develop"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: ${{ runner.temp }}/wordpress-develop/.nvmrc
+      - name: Run the Docker containers as the runner user
+        run: |
+          echo "PHP_FPM_UID=$(id -u)" >> "$GITHUB_ENV"
+          echo "PHP_FPM_GID=$(id -g)" >> "$GITHUB_ENV"
+      - name: Install Playwright and Chromium
+        run: |
+          mkdir -p "$RUNNER_TEMP/playwright" "$RUNNER_TEMP/out"
+          cd "$RUNNER_TEMP/playwright"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1.65.0
+          npx playwright install --with-deps chromium
+      - name: Run package-smoke
+        run: |
+          php package-smoke/package-smoke.php --repository=WordPress/wordpress-develop --checkout="$RUNNER_TEMP/wordpress-develop" \
+            --package="https://downloads.wordpress.org/release/$LOCALE/wordpress-$VERSION.zip" --locale="$LOCALE" \
+            --playwright-module="$RUNNER_TEMP/playwright/node_modules/playwright" --output="$RUNNER_TEMP/out/$LOCALE-$VERSION.md" 2>&1 \
+            | tee "$RUNNER_TEMP/out/package-smoke.log"
+      - name: Write the summary
+        if: always()
+        run: cat "$RUNNER_TEMP/out/$LOCALE-$VERSION.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: localized-install-${{ matrix.locale }}-${{ matrix.version }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore

@@ -10,7 +10,7 @@ php package-smoke.php --repository=WordPress/wordpress-develop --checkout=../wor
   --playwright-module=../playwright-module/node_modules/playwright --output=/tmp/package-smoke/7.1.4.md
 ```
 
-Options: `--previous=ZIP` (the release to upgrade from), `--locales=it_IT,fr_FR` (also check those localized zips), `--npm-cache=PATH`, `--port=PORT`, `--verbose`. Run `--help` for the details.
+Options: `--previous=ZIP` (the release to upgrade from), `--locale=de_DE` (the package is that locale's localized zip), `--locales=it_IT,fr_FR` (also check those localized zips), `--npm-cache=PATH`, `--port=PORT`, `--verbose`. Run `--help` for the details.
 
 `--package` and `--previous` take a URL or a local path. The default previous release is one patch earlier: 7.1.4 upgrades from 7.1.3, and 7.1.1 from 7.1. An X.Y.0 package needs `--previous`. Beta and RC zips are refused.
 
@@ -46,6 +46,7 @@ A caller in a private repository keeps the job names, logs and artifacts private
 - Fresh install: `wp core install` on the package, then checks `wp core version`, the home page, and the login form, then runs `functional-smoke.js`.
 - Upgrade: installs the previous zip, then `wp core update` with the package zip and `wp core update-db`, and runs the same checks.
 - A must-use plugin turns off automatic core updates. A row is env-blocked if `version.php` or `wp-settings.php` changed during the run.
+- `--locale` is for a localized zip such as `downloads.wordpress.org/release/de_DE/wordpress-7.1.5.zip`. The zip's `$wp_local_package` must match. Both rows install through `wp-admin/install.php`, as a browser would, because WP-CLI ignores `$wp_local_package`. Each row then checks that the `WPLANG` option is the locale. The upgrade starts from the previous localized zip.
 - `--locales` downloads `downloads.wordpress.org/release/{locale}/wordpress-X.Y.Z.zip` and checks that its `$wp_version` and `$wp_local_package` match.
 - Removes the environment, worktree, and temporary files at the end.
 

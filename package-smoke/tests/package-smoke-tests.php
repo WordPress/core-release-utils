@@ -59,7 +59,7 @@ check_throws('Initial release equals its patch-zero spelling', static fn() => pa
 check_throws('Newer previous release is rejected', static fn() => package_smoke_require_older('6.9', '6.8.3'));
 
 $fresh_steps = package_smoke_package_steps('8890', '6.8.3', null);
-check('Fresh install ends by expecting the package version', array('arguments' => array('core', 'version'), 'expects' => '6.8.3', 'blocked' => false, 'retry' => false), end($fresh_steps));
+check('Fresh install ends by expecting the package version', array('arguments' => array('core', 'version'), 'expects' => '6.8.3', 'blocked' => false, 'retry' => false, 'browser' => false), end($fresh_steps));
 check('Fresh install never runs a core update', false, in_array(array('core', 'update', '/var/www/wordpress-package.zip'), array_column($fresh_steps, 'arguments'), true));
 check('Only the database connection step retries', array(0), array_keys(array_filter(array_column($fresh_steps, 'retry'))));
 check('Core install failures are package failures', false, $fresh_steps[5]['blocked']);
@@ -73,6 +73,29 @@ check('Upgrade updates from the package zip then verifies its version', array(
 	array('core', 'version'),
 ), array_column(array_slice($upgrade_steps, 7), 'arguments'));
 check('Upgrade ends by expecting the package version', '6.8.3', end($upgrade_steps)['expects']);
+check('An en_US package never uses the browser installer', array(), array_filter(array_column($upgrade_steps, 'browser')));
+$localized_steps = package_smoke_package_steps('8890', '6.8.2', '6.8.3', 'de_DE');
+check('A localized package installs through install.php', array('install.php', 'step=2'), $localized_steps[5]['arguments']);
+check('Only the install step uses the browser installer', array(5), array_keys(array_filter(array_column($localized_steps, 'browser'))));
+check('A localized install failure is a package failure', false, $localized_steps[5]['blocked']);
+check('A localized row ends by expecting WPLANG to be the locale', array('arguments' => array('option', 'get', 'WPLANG'), 'expects' => 'de_DE', 'blocked' => false, 'retry' => false, 'browser' => false), end($localized_steps));
+check('A localized row still updates from the package zip', true, in_array(array('core', 'update', '/var/www/wordpress-package.zip'), array_column($localized_steps, 'arguments'), true));
+check('Localized previous patch URL', 'https://downloads.wordpress.org/release/de_DE/wordpress-6.8.2.zip', package_smoke_previous_url('6.8.3', 'de_DE'));
+check('Localized patch one upgrades from the localized initial release', 'https://downloads.wordpress.org/release/ja/wordpress-6.8.zip', package_smoke_previous_url('6.8.1', 'ja'));
+check('No --locale means an en_US package', null, package_smoke_locale(array()));
+check('--locale is trimmed', 'ckb', package_smoke_locale(array('locale' => ' ckb ')));
+check_throws('--locale takes one locale', static fn() => package_smoke_locale(array('locale' => 'de_DE,fr_FR')));
+check_throws('--locale refuses en_US', static fn() => package_smoke_locale(array('locale' => 'en_US')));
+check_throws('--locale refuses a path', static fn() => package_smoke_locale(array('locale' => '../de_DE')));
+check('--locale errors name --locale', '--locale cannot include en_US: it has no localized build.', error_of(static fn() => package_smoke_locale(array('locale' => 'en_US')))?->getMessage());
+check('The installer success page passes', array('code' => 0, 'stdout' => '', 'stderr' => '', 'blocked' => false), package_smoke_install_result(200, '<table class="form-table install-success">'));
+$install_form = package_smoke_install_result(200, "<h1>Willkommen</h1>\n<p>Bitte gib einen gültigen Benutzernamen an.</p>");
+check('The setup form again is a package failure', array(1, false), array($install_form['code'], $install_form['blocked']));
+check('The setup form error is quoted', 'The installer did not report success (HTTP 200): Willkommen Bitte gib einen gültigen Benutzernamen an.', $install_form['stderr']);
+$install_down = package_smoke_install_result(null, false);
+check('No response from the installer is env-blocked', array(1, true, 'The installer did not report success (no HTTP status).'), array($install_down['code'], $install_down['blocked'], $install_down['stderr']));
+$install_error = package_smoke_install_result(500, '<p>install-success</p>');
+check('A server error is a package failure even with the marker', array(1, false), array($install_error['code'], $install_error['blocked']));
 
 $package_rows = array(
 	array('test' => 'WordPress 6.8.3 package: fresh install', 'e2e_smoke' => 'pass', 'status' => 'passed', 'reason' => 'All required checks passed.'),
