@@ -1432,7 +1432,7 @@ function package_smoke_package_run(
 						function_exists('posix_getegid') ? posix_getegid() : getmygid()
 					), $worktree, true);
 				}
-				$cleanup =package_smoke_npm($worktree, $environment, array('run', $commands['clean']));
+				$cleanup = package_smoke_npm($worktree, $environment, array('run', $commands['clean']));
 				if (0 !== $cleanup['code'] && $started) {
 					foreach ($rows as &$row) {
 						$row['site_up'] = 'fail';
