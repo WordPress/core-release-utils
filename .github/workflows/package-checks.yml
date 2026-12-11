@@ -5,22 +5,22 @@ on:
   workflow_dispatch:
     inputs:
       versions:
-        description: 'Comma-separated versions, for example 7.1.5,7.0.6. X.Y and X.Y.0 are refused.'
+        description: 'Comma-separated versions, for example 7.1.5,7.0.6. X.Y and X.Y.0 are refused. Versions older than 4.7 skip the smoke test.'
         required: true
         type: string
       timeout:
-        description: 'How long to wait for the packages. 0 checks once.'
+        description: 'How long to wait for the packages, at most 3h. 0 checks once.'
         required: false
         type: string
         default: '3h'
   workflow_call:
     inputs:
       versions:
-        description: 'Comma-separated versions, for example 7.1.5,7.0.6. X.Y and X.Y.0 are refused.'
+        description: 'Comma-separated versions, for example 7.1.5,7.0.6. X.Y and X.Y.0 are refused. Versions older than 4.7 skip the smoke test.'
         required: true
         type: string
       timeout:
-        description: 'How long to wait for the packages. 0 checks once.'
+        description: 'How long to wait for the packages, at most 3h. 0 checks once.'
         required: false
         type: string
         default: '3h'
@@ -44,6 +44,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       list: ${{ steps.parse.outputs.list }}
+      smoke-list: ${{ steps.smoke.outputs.list }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,16 +59,23 @@ jobs:
         env:
           VERSIONS: ${{ inputs.versions }}
         run: php .github/scripts/check-inputs.php --refuse-x-y-0
+      - id: smoke
+        name: List the zips package-smoke supports
+        env:
+          LIST: ${{ steps.parse.outputs.list }}
+        # Trunk's .version-support-php.json starts at 4.7, and package-smoke refuses older branches.
+        run: echo "list=$(jq -c 'map(select((split(".") | map(tonumber)) >= [4, 7]))' <<< "$LIST")" >> "$GITHUB_OUTPUT"
 
   package-smoke:
     name: Smoke test ${{ matrix.version }}
     needs: versions
+    if: ${{ needs.versions.outputs.smoke-list != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 210
     strategy:
       fail-fast: false
       matrix:
-        version: ${{ fromJSON(needs.versions.outputs.list) }}
+        version: ${{ fromJSON(needs.versions.outputs.smoke-list) }}
     env:
       VERSION: ${{ matrix.version }}
       TIMEOUT: ${{ inputs.timeout }}
@@ -172,6 +180,7 @@ jobs:
       - name: Write the summary
         env:
           LIST: ${{ needs.versions.outputs.list }}
+          SMOKE_LIST: ${{ needs.versions.outputs.smoke-list }}
         run: |
           verdict() {
             case "$(cat "$1" 2>/dev/null)" in
@@ -188,6 +197,10 @@ jobs:
             echo '|---|---|---|---|---|---|'
             for version in $(jq -r '.[]' <<< "$LIST"); do
               smoke="results/package-smoke-$version"
+              if ! jq -e --arg version "$version" 'index($version)' <<< "$SMOKE_LIST" > /dev/null; then
+                echo "| $version | skipped: older than 4.7 | skipped | skipped | skipped | $(verdict "results/verify-package-matches-source-$version/source-match.code") |"
+                continue
+              fi
               md5=$(sed -n 's/^PACKAGE_MD5=[^ ]* //p' "$smoke/package-smoke.log" 2>/dev/null || true)
               md5_match=$(sed -n 's/^Package md5 check: \([A-Z/]*\)\..*/\1/p' "$smoke/package-smoke.log" 2>/dev/null || true)
               echo "| $version | $(install "$smoke/$version.md" 'fresh install') | $(install "$smoke/$version.md" 'upgrade from') | ${md5:-none} | ${md5_match:-no result} | $(verdict "results/verify-package-matches-source-$version/source-match.code") |"
