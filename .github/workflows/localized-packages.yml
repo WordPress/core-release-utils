@@ -54,7 +54,8 @@ jobs:
           LIST: ${{ steps.inputs.outputs.list }}
         run: |
           # package-smoke needs --previous for X.Y and X.Y.0, which this workflow does not pass.
-          echo "versions=$(jq -c 'map(select(test("^[0-9]+\\.[0-9]+\\.[1-9][0-9]*$")))' <<< "$LIST")" >> "$GITHUB_OUTPUT"
+          # Trunk's .version-support-php.json starts at 4.7, and package-smoke refuses older branches.
+          echo "versions=$(jq -c 'map(select(test("^[0-9]+\\.[0-9]+\\.[1-9][0-9]*$") and (split(".") | map(tonumber)) >= [4, 7]))' <<< "$LIST")" >> "$GITHUB_OUTPUT"
           # ckb is right-to-left and has had a zip for every recent release.
           echo "locales=$(jq -cn --arg list "${LOCALES:-de_DE,fr_FR,it_IT,ja,ckb}" '$list | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != "")) | unique')" >> "$GITHUB_OUTPUT"
 

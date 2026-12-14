@@ -96,6 +96,9 @@ function wait_for_package_main(array $argv): int {
 		throw new InvalidArgumentException('en_US has no localized build. Leave out --locale.');
 	}
 	$timeout  = wait_for_package_duration($options['timeout'] ?? '3h');
+	if ($timeout > 3 * 3600) {
+		throw new InvalidArgumentException('--timeout must be at most 3h, so the wait ends before the job time limit.');
+	}
 	$interval = wait_for_package_duration($options['interval'] ?? '60s');
 	if ($interval < 1) {
 		throw new InvalidArgumentException('--interval must be at least 1s.');

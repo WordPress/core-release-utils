@@ -93,6 +93,15 @@ foreach (array('de DE', 'x;rm', '', 'en_US') as $bad_locale) {
 	}
 	check("--locale={$bad_locale} is refused before any request", true, null !== $bad_error);
 }
+foreach (array('10801' => true, '181m' => true, '3h' => false, '10800' => false) as $value => $refused) {
+	$message = '';
+	try {
+		wait_for_package_main(array('wait-for-package.php', '--version=7.1.5', "--timeout={$value}", '--interval=0'));
+	} catch (InvalidArgumentException $caught) {
+		$message = $caught->getMessage();
+	}
+	check("--timeout={$value} " . ($refused ? 'is' : 'is not') . ' refused as over 3h', $refused, str_contains($message, 'at most 3h'));
+}
 check('A timeout names the version URL and last result', array(3, true, true, true), array($timeout[0], str_contains((string) $timeout[2], '7.1.5'), str_contains((string) $timeout[2], wait_for_package_url('7.1.5')), str_contains((string) $timeout[2], 'Last result: HTTP 404')));
 $once = run_wait(array('404'), 0);
 check('Timeout zero checks once', array(1, 0, true), array($once[0], count($once[1]), null !== $once[2]));
