@@ -1,6 +1,6 @@
 # svn-tags
 
-Generates or verifies WordPress release tag commands using the version on each SVN branch. Dry-run by construction: it never runs `svn cp`.
+Generates or verifies WordPress release tag commands using the version on each SVN branch, and prepares the post-release version bump. Dry-run by construction: it never runs `svn cp` or `svn commit`.
 
 ## Usage
 
@@ -13,6 +13,7 @@ php svn-tags.php --audit --branches=6.5,6.4,6.3 --file=commands.txt
 php svn-tags.php --audit --branch-start=6.5 --branch-end=6.3 --file=commands.txt
 php svn-tags.php --audit < commands.txt
 php svn-tags.php --audit --branch-start=6.5 --branch-end=6.3 --tags=6.5.12,6.4.9,6.3.8
+php svn-tags.php --post-bump --branches=7.1 > post-bump.diff
 ```
 
 Options: `--branches=X.Y,...`, `--file=path` (verify or audit), `--svn=URL` (default `https://develop.svn.wordpress.org`), and `--min-age=60s`. Durations accept whole seconds or a number with `s`, `m`, or `h`.
@@ -30,7 +31,7 @@ svn cp ^/branches/6.4 ^/tags/6.4.9 -m "Tagging WordPress 6.4.9."
 
 Messages accept `Tag VERSION` and `Tagging WordPress VERSION`, each with an optional trailing period. Single or double quotes are accepted. Extra options and shell commands are rejected.
 
-Both modes print a table to stderr: branch, exact version read, proposed tag, whether it exists, last revision, age in seconds, and verdict. Verification also reports each line's message form. Mixed forms are a finding; the example above would need consistent wording to pass.
+Generation and verification print a table to stderr: branch, exact version read, proposed tag, whether it exists, last revision, age in seconds, and verdict. Verification also reports each line's message form. Mixed forms are a finding; the example above would need consistent wording to pass.
 
 Commands reach stdout only when the entire list passes. Generation uses `Tag VERSION`; verification rebuilds every accepted command with the checked absolute URLs and its original message. Findings and tool errors suppress all commands.
 
@@ -68,7 +69,36 @@ Audit also validates any post-release bump's next patch version, alpha revision,
 
 Stdout always stays empty. The exit codes above also apply to audit: 0 for success, 2 for findings, and 1 for input or tool errors.
 
-Choose exactly one of `--generate`, `--verify`, or `--audit`. Explicit `--min-age` is rejected with audit because commit age does not apply.
+## Post-release bump
+
+After the tag exists, `--post-bump` prepares the version bump of one branch as a patch. For example, after 7.1.5 ships, branch 7.1 moves from `7.1.5-src` to `7.1.6-alpha-65605-src`.
+
+The number in the version must be the revision of the bump commit itself. The tool reads the newest revision of the whole repository and adds one. If another commit lands first, the patch is out of date and you need a new one. For this reason the mode accepts exactly one branch.
+
+1. Run `php svn-tags.php --post-bump --branches=7.1 > post-bump.diff`.
+2. Put `post-bump.diff` in the root of a clean working copy of the branch.
+3. Run the command line that the tool printed to stderr. It checks that you are in the correct branch and that the patch is the one from this run. It applies the patch and checks that the changes are exactly those of the patch. Then it reads the newest revision again, and commits only if that is still the one used. About one second remains in which another commit can take the number, or longer if `svn commit` asks for a password.
+   - If the line prints nothing, it changed no files. Make sure that you are in the correct branch and that `post-bump.diff` is from this run. Do not revert.
+   - If it applied the patch but committed nothing, run the printed `svn revert` line and start again with a new patch.
+   - If the commit got a different revision, the version on the branch is wrong. Correct the number in `version.php` by hand in a new commit. The tool cannot make that patch.
+4. Run the audit command that the tool printed.
+
+The patch changes `$wp_version` in `src/wp-includes/version.php`, `version` in `composer.json` and `package.json`, and `version` and `packages[""].version` in `package-lock.json`. Spacing stays as it is. A JSON file that the branch does not have is skipped.
+
+These are findings, and suppress the patch:
+
+- The branch does not read `X.Y.Z-src`: the bump landed already, or the release bump did not.
+- The branch reads `X.Y-src`. The first bump after a major release is not supported.
+- The tag `X.Y.Z` does not exist. A bump before the tag would put the alpha version into the tag.
+- A `version` field in a JSON file does not read `X.Y.Z`. This includes branches 6.7 and older, where `composer.json` has no `version` or `package-lock.json` has no `packages[""]`, and the audit needs these fields.
+
+If the branch changed after the tag was made, the tool warns but still prints the patch. The audit looks only at the first change after the tag, so it cannot check the bump in that case.
+
+The exit codes above also apply: 0 for a patch, 2 for findings, and 1 for input or tool errors.
+
+## Modes
+
+Choose exactly one of `--generate`, `--verify`, `--audit`, or `--post-bump`. Explicit `--min-age` is rejected with audit and post-bump because commit age does not apply.
 
 ## Requirements
 

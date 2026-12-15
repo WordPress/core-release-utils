@@ -526,6 +526,170 @@ check('audit tags duplicate tag finding', true, str_contains($result['stderr'], 
 $result = audit('', fake_audit(array('6.5.12' => array(), '6.4.9' => array('branch' => '6.4', 'source' => '/branches/6.4', 'missing' => true))), array('--tags=6.5.12,6.4.9'));
 check('audit tags missing tag after a valid one has no form line', false, str_contains($result['stderr'], 'Tag 6.4.9 (6.4): message form'));
 
+// --post-bump prints a patch for the bump that follows a release.
+const BUMP_FILES = array('src/wp-includes/version.php', 'composer.json', 'package.json', 'package-lock.json');
+
+function bump_files(string $version, string $tag): array {
+	return array(
+		'src/wp-includes/version.php' => "<?php\n/**\n * @global string \$wp_version\n */\n\$wp_version = '{$version}';\n\n\$wp_db_version = 58975;\n",
+		'composer.json'               => "{\n\t\"name\": \"example/core\",\n\t\"version\": \"{$tag}\"\n}\n",
+		'package.json'                => "{\n\t\"name\": \"example-core\",\n\t\"version\": \"{$tag}\",\n\t\"private\": true\n}",
+		'package-lock.json'           => "{\n\t\"name\": \"example-core\",\n\t\"version\": \"{$tag}\",\n\t\"lockfileVersion\": 3,\n\t\"packages\": {\n\t\t\"\": {\n\t\t\t\"version\": \"{$tag}\"\n\t\t},\n\t\t\"node_modules/example\": {\n\t\t\t\"version\": \"{$tag}\"\n\t\t}\n\t}\n}\n",
+	);
+}
+
+/** A null file does not exist. The tag log is null when the tag does not exist. */
+function fake_bump(string $branch, int $head, array $files, ?string $tag_log = '', string $branch_log = '<log/>', string $url = DEFAULT_SVN): callable {
+	$missing = array('code' => 1, 'stdout' => '', 'stderr' => "svn: E160013: File not found: revision {$head}, path '/x'");
+	$copy    = $head - 2;
+	$reads   = array("info --show-item revision {$url}" => "{$head}\n");
+	foreach ($files as $file => $body) {
+		$reads["cat {$url}/branches/{$branch}/{$file}@{$head}"] = $body;
+	}
+	if ('' === $tag_log) {
+		$tag_log = '<log><logentry revision="' . $head . '"/><logentry revision="' . ($head - 1) . '"><paths><path action="A" copyfrom-path="/branches/' . $branch . '" copyfrom-rev="' . $copy . '">/tags/x</path></paths></logentry></log>';
+	}
+	return static function (array $args) use ($reads, $missing, $tag_log, $branch_log, $branch, $head, $copy, $url): array {
+		$key = implode(' ', $args);
+		if (str_starts_with($key, "log --xml -v --stop-on-copy {$url}/tags/{$branch}.")) {
+			$output = $tag_log;
+		} elseif ('log --xml -q -r ' . ($copy + 1) . ":{$head} -l 1 {$url}/branches/{$branch}" === $key) {
+			$output = $branch_log;
+		} elseif (array_key_exists($key, $reads)) {
+			$output = $reads[$key];
+		} else {
+			throw new RuntimeException('Unexpected post-bump read: ' . $key);
+		}
+		return null === $output ? $missing : array('code' => 0, 'stdout' => $output, 'stderr' => '');
+	};
+}
+
+function bump(callable $svn, array $options = array('--branches=6.5')): array {
+	return run(array_merge(array('svn-tags.php', '--post-bump'), $options), $svn);
+}
+
+/** Apply a patch strictly: each context line and each removed line must match at the stated line number. */
+function apply_patch(array $files, string $patch): array {
+	$file = $lines = null;
+	$at   = 0;
+	foreach (explode("\n", substr($patch, 0, -1)) as $line) {
+		if (str_starts_with($line, 'Index: ')) {
+			$file  = substr($line, 7);
+			$lines = explode("\n", $files[$file]);
+			$at    = null;
+		} elseif (1 === preg_match('/^@@ -(\d+),\d+ \+\1,\d+ @@$/', $line, $match)) {
+			if ((int) $match[1] - 1 < (int) $at) {
+				throw new RuntimeException("Hunks overlap in {$file}.");
+			}
+			$at = (int) $match[1] - 1;
+		} elseif (null !== $at && '\\' !== $line[0]) {
+			if ('+' === $line[0]) {
+				$lines[$at - 1] = substr($line, 1);
+			} elseif (($lines[$at++] ?? null) !== substr($line, 1)) {
+				throw new RuntimeException("Patch does not apply to {$file} at line {$at}.");
+			}
+			$files[$file] = implode("\n", $lines);
+		}
+	}
+	return $files;
+}
+
+$files  = bump_files('6.5.12-src', '6.5.12');
+$result = bump(fake_bump('6.5', 1219, $files));
+check('post-bump passes', 0, $result['code']);
+$after = apply_patch($files, $result['stdout']);
+$expected = bump_files('6.5.13-alpha-1220-src', '6.5.13');
+// The dependency keeps its version.
+$expected['package-lock.json'] = str_replace("example\": {\n\t\t\t\"version\": \"6.5.13\"", "example\": {\n\t\t\t\"version\": \"6.5.12\"", $expected['package-lock.json']);
+check('post-bump changes only the version fields', $expected, $after);
+check('post-bump patch headers', true, str_starts_with($result['stdout'], "Index: src/wp-includes/version.php\n" . str_repeat('=', 67) . "\n--- src/wp-includes/version.php\t(revision 1219)\n+++ src/wp-includes/version.php\t(working copy)\n@@ -2,6 +2,6 @@\n"));
+check('post-bump patch marks a missing final newline', 1, substr_count($result['stdout'], "\n }\n\\ No newline at end of file\n"));
+check('post-bump reports versions', true, str_contains($result['stderr'], "Branch 6.5: 6.5.12-src -> 6.5.13-alpha-1220-src\n"));
+check('post-bump reports revision', true, str_contains($result['stderr'], 'Newest revision: r1219.'));
+check('post-bump prints one commit line', 1, preg_match('/^svn info --show-item url \| grep -q \'\/branches\/6\.5\$\' && grep -qF 6\.5\.13-alpha-1220-src post-bump\.diff && svn patch post-bump\.diff && .* && \[ "\$\(svn info --show-item revision https:\/\/develop\.svn\.wordpress\.org\)" = 1219 \] && svn commit -m "Post WordPress 6\.5\.12 version bump\." ' . preg_quote(implode(' ', BUMP_FILES), '/') . '$/m', $result['stderr']));
+check('post-bump commit line compares the result with the patch', true, str_contains($result['stderr'], '[ "$(svn diff --internal-diff ' . implode(' ', BUMP_FILES) . " | grep -E '^[+-](\$|[^+-])')\" = \"\$(grep -E '^[+-](\$|[^+-])' post-bump.diff)\" ]"));
+check('post-bump limits the revert to an applied patch', true, str_contains($result['stderr'], "If it applied the patch but committed nothing, run this, then start again with a new patch:\n\nsvn revert " . implode(' ', BUMP_FILES) . "\n"));
+check('post-bump explains a commit with another revision', true, str_contains($result['stderr'], 'If it commits a revision other than r1220, the version on the branch is wrong.'));
+check('post-bump prints the audit command last', true, str_ends_with($result['stderr'], "\nphp svn-tags.php --audit --tags=6.5.12\n"));
+check('post-bump has no warning', false, str_contains($result['stderr'], 'WARNING'));
+check('audit accepts the post-bump patch', array('r1220', array()), audit_post_bump('6.5', '6.5.12', '1210', 'Tag', DEFAULT_SVN, fake_audit(array('6.5.12' => array('post' => array('before' => $files, 'after' => $after))))));
+
+// Files before three shipped bumps, with .txt names so that GitHub does not read them as manifests, against the Git blob hashes of the files that shipped.
+// package-lock.json is cut after packages[""], so its hash is for the shipped file with the same cut.
+$shipped = array(
+	'7.1.5' => array(65605, array('8bd8a2affa10a55195706f780333e605a8803038', '9c2f54344a2a3240eb43e0b7f51bf2439ca3f662', '3622d948518b64ae3edf2a79aeb29379908488e2', '7d4a34b8dff586d3360c8669a76c137c3d5c8c8a')),
+	'7.1.4' => array(64915, array('b9cd98b619d0cfd247990627c2462d06fafcf427', 'c1dec55f60766d586916184abe37028a21ad50cc', '396ec6a509336bb7ae838317cc69a04fcff6cd5f', 'e2593df6563f45baa486857849e7bf0e5e6ad9e2')),
+	'7.1.3' => array(64164, array('bacc2644fce40b48342163acdcd7ba660adca44b', '7df995bcf97d721c0e7a2242db80e11a5b78f937', 'e7f7057f89e8543523c23dbb2697047de3af169b', '1c4d88d3906da78a4f0b2c7248a976cef52410c3')),
+);
+foreach ($shipped as $tag => [$revision, $hashes]) {
+	$files = array();
+	foreach (BUMP_FILES as $file) {
+		$files[$file] = file_get_contents(__DIR__ . "/fixtures/post-bump/{$tag}/{$file}.txt");
+	}
+	$result = bump(fake_bump('7.1', $revision - 1, $files), array('--branches=7.1'));
+	check("replay {$tag} passes", 0, $result['code']);
+	$after = apply_patch($files, $result['stdout']);
+	check("replay {$tag} gives the shipped files", array_combine(BUMP_FILES, $hashes), array_map(static fn(string $body): string => sha1('blob ' . strlen($body) . "\0" . $body), $after));
+}
+
+$files  = bump_files('6.5.12-src', '6.5.12');
+$result = bump(fake_bump('6.5', 1219, $files, '', '<log><logentry revision="1218"/></log>'));
+check('post-bump prints the patch when the branch changed after the tag', 0, $result['code']);
+check('post-bump still has a patch with the warning', true, str_starts_with($result['stdout'], 'Index: '));
+check('post-bump warns that the audit cannot check the bump', true, str_contains($result['stderr'], 'WARNING: branch 6.5 changed in r1218, after tag 6.5.12 was made.'));
+$result = bump(fake_bump('6.5', 1219, array('composer.json' => null) + $files));
+check('post-bump accepts a branch without composer.json', 0, $result['code']);
+check('post-bump commits only the files that exist', false, str_contains($result['stderr'], 'composer.json'));
+$result = bump(fake_bump('6.5', 1219, $files, '', '<log/>', 'https://example.test/svn'), array('--branches=6.5', '--svn=https://example.test/svn/'));
+check('post-bump uses the custom repository', 0, $result['code']);
+check('post-bump audit command names the custom repository', true, str_ends_with($result['stderr'], "--audit --tags=6.5.12 --svn=https://example.test/svn\n"));
+
+$lock  = $files['package-lock.json'];
+$cases = array(
+	'bump landed'          => array(fake_bump('6.5', 1219, bump_files('6.5.13-alpha-1215-src', '6.5.13')), "version '6.5.13-alpha-1215-src' is not '6.5.Z-src'."),
+	'other branch version' => array(fake_bump('6.5', 1219, bump_files('6.4.9-src', '6.4.9')), "version '6.4.9-src' is not '6.5.Z-src'."),
+	'no src suffix'        => array(fake_bump('6.5', 1219, bump_files('6.5.12', '6.5.12')), "version '6.5.12' is not '6.5.Z-src'."),
+	'major release'        => array(fake_bump('6.5', 1219, bump_files('6.5-src', '6.5.0')), 'does not support the first bump after a major release.'),
+	'missing tag'          => array(fake_bump('6.5', 1219, $files, null), 'tag 6.5.12 does not exist.'),
+	'old JSON version'     => array(fake_bump('6.5', 1219, array('package.json' => '{"version":"6.5.11"}') + $files), "package.json version fields do not read '6.5.12'."),
+	'no JSON version'      => array(fake_bump('6.5', 1219, array('composer.json' => '{"name":"example/core"}') + $files), "composer.json version fields do not read '6.5.12'."),
+	'old lockfile root'    => array(fake_bump('6.5', 1219, array('package-lock.json' => str_replace("\"\": {\n\t\t\t\"version\": \"6.5.12\"", "\"\": {\n\t\t\t\"version\": \"6.5.11\"", $lock)) + $files), "package-lock.json version fields do not read '6.5.12'."),
+	'old lockfile format'  => array(fake_bump('6.5', 1219, array('package-lock.json' => '{"version":"6.5.12","lockfileVersion":1}') + $files), "package-lock.json version fields do not read '6.5.12'."),
+);
+foreach ($cases as $name => [$reader, $finding]) {
+	$result = bump($reader);
+	check("post-bump {$name} exits 2", 2, $result['code']);
+	check("post-bump {$name} finding", true, str_contains($result['stderr'], $finding));
+	check("post-bump {$name} has no patch", '', $result['stdout']);
+}
+$cases = array(
+	'svn failure'          => array($broken, 'Authentication failed'),
+	'bad revision'         => array(static fn(array $args): array => array('code' => 0, 'stdout' => '', 'stderr' => ''), 'svn info returned no revision.'),
+	'tag without a source' => array(fake_bump('6.5', 1219, $files, '<log><logentry revision="1218"/></log>'), 'Tag 6.5.12 has no copy source with a numeric revision.'),
+	'bad branch history'   => array(fake_bump('6.5', 1219, $files, '', '<log>'), 'svn log returned invalid branch history.'),
+	'invalid JSON'         => array(fake_bump('6.5', 1219, array('package.json' => '{') + $files), 'Invalid JSON in package.json:'),
+	'dependency first'     => array(fake_bump('6.5', 1219, array('package.json' => "{\n\"example\": {\"version\": \"6.5.12\"},\n\"version\": \"6.5.12\"\n}\n") + $files), 'Cannot find the version fields in the text of package.json.'),
+	'version in a comment' => array(fake_bump('6.5', 1219, array('src/wp-includes/version.php' => "<?php\n// \$wp_version = '6.5.12-src';\n\$wp_version = '6.5.12-src';\n") + $files), 'Cannot find one wp_version assignment'),
+);
+foreach ($cases as $name => [$reader, $message]) {
+	$result = bump($reader);
+	check("post-bump {$name} exits 1", 1, $result['code']);
+	check("post-bump {$name} message", true, str_contains($result['stderr'], $message));
+	check("post-bump {$name} has no patch", '', $result['stdout']);
+}
+foreach (array(
+	'--post-bump takes exactly one branch.' => array(array('--branches=6.5,6.4'), array('--branch-start=6.5', '--branch-end=6.4')),
+	'Usage: '                               => array(array(), array('--branches=6.5', '--file=commands.txt')),
+	'--min-age does not apply to --post-bump.' => array(array('--branches=6.5', '--min-age=60s')),
+	'--tags applies only to --audit'        => array(array('--branches=6.5', '--tags=6.5.12')),
+	'Choose exactly one mode.'              => array(array('--branches=6.5', '--audit')),
+) as $message => $sets) {
+	foreach ($sets as $options) {
+		$result = bump($no_reads, $options);
+		check('post-bump rejects ' . implode(' ', $options), array(1, '', true), array($result['code'], $result['stdout'], str_starts_with($result['stderr'], $message)));
+	}
+}
+
 if ($failures) {
 	foreach ($failures as $failure) {
 		fwrite(STDERR, "FAIL: {$failure}\n");
