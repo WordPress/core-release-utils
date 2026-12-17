@@ -11,6 +11,7 @@ require_once dirname(__DIR__) . '/lib/lib.php';
  * Usage: php svn-tags.php --verify [--branches=6.5,6.4] [--file=commands.txt]
  * Usage: php svn-tags.php --audit [--branches=6.5,6.4] [--file=commands.txt]
  * Usage: php svn-tags.php --audit --tags=6.5.12,6.4.9 (checks each landed message's form instead of a command)
+ * Usage: php svn-tags.php --post-bump --branches=7.1 > post-bump.diff (prints the version bump that follows a release)
  * Ranges: --branch-start=6.5 --branch-end=6.3 replaces --branches with 6.5,6.4,6.3.
  * Options: --svn=URL (repository root), --min-age=60s (whole number with s, m, or h).
  * Exit 0: all checks pass. Exit 2: findings. Exit 1: malformed input or tool failure.
@@ -20,7 +21,7 @@ require_once dirname(__DIR__) . '/lib/lib.php';
 const DEFAULT_SVN = 'https://develop.svn.wordpress.org';
 const ROW         = "%-8s %-26s %-16s %-8s %-13s %-12s %s\n";
 const AUDIT_ROW   = "%-8s %-16s %-10s %-16s %-10s %-26s %-10s %s\n";
-const USAGE       = 'Usage: svn-tags.php (--generate BRANCHES | --verify [BRANCHES] [--file=path] | --audit [BRANCHES] [--file=path | --tags=X.Y.Z,...]) [--svn=URL] [--min-age=60s (generate/verify only)]' . "\n" . 'BRANCHES: --branches=X.Y,... or --branch-start=X.Y --branch-end=X.Y';
+const USAGE       = 'Usage: svn-tags.php (--generate BRANCHES | --verify [BRANCHES] [--file=path] | --audit [BRANCHES] [--file=path | --tags=X.Y.Z,...] | --post-bump --branches=X.Y) [--svn=URL] [--min-age=60s (generate/verify only)]' . "\n" . 'BRANCHES: --branches=X.Y,... or --branch-start=X.Y --branch-end=X.Y';
 
 function parse_duration(string $text): int {
 	if (1 !== preg_match('/^(\d{1,9})([smh]?)$/', $text, $match)) {
@@ -530,6 +531,153 @@ function audit_tags(array $entries, ?array $expected, string $svn_url, ?callable
 	return array('code' => $code, 'stdout' => '', 'stderr' => $stderr);
 }
 
+/** Unified diff of two texts with the same number of lines. */
+function line_diff(string $path, string $before, string $after, string $revision): string {
+	$old     = explode("\n", $before);
+	$new     = explode("\n", $after);
+	$last    = count($old) - 1;
+	$changed = array_keys(array_diff_assoc($old, $new));
+	if (!$changed || count($old) !== count($new)) {
+		throw new RuntimeException("Cannot make a patch for {$path}.");
+	}
+	// svn patch also ends a line at a lone CR, so it would read other lines than this patch shows.
+	if (str_contains($before, "\r")) {
+		throw new RuntimeException("{$path} contains a carriage return. Cannot make a patch for it.");
+	}
+	$hunks = array();
+	foreach ($changed as $line) {
+		$end = min($last, $line + 3);
+		if ($hunks && $line - 3 <= $hunks[count($hunks) - 1][1] + 1) {
+			$hunks[count($hunks) - 1][1] = $end;
+		} else {
+			$hunks[] = array(max(0, $line - 3), $end);
+		}
+	}
+	$diff = "Index: {$path}\n" . str_repeat('=', 67) . "\n--- {$path}\t(revision {$revision})\n+++ {$path}\t(working copy)\n";
+	foreach ($hunks as [$start, $end]) {
+		// A final newline leaves an empty last element, which is not a line of the file.
+		if ($end === $last && '' === $old[$last]) {
+			--$end;
+		}
+		$range = ($start + 1) . ',' . ($end - $start + 1);
+		$diff .= "@@ -{$range} +{$range} @@\n";
+		for ($line = $start; $line <= $end; ++$line) {
+			$eol   = $line === $last ? "\n\\ No newline at end of file\n" : "\n";
+			$diff .= $old[$line] === $new[$line] ? " {$old[$line]}{$eol}" : "-{$old[$line]}{$eol}+{$new[$line]}{$eol}";
+		}
+	}
+	return $diff;
+}
+
+/** Edit the text, not the decoded data, so that spacing stays as it is. */
+function bump_json(string $file, string $body, string $tag, string $next): ?string {
+	$data   = json_decode($body, false, 512, JSON_THROW_ON_ERROR);
+	$fields = array($data);
+	if ('package-lock.json' === $file) {
+		$fields[] = $data->packages->{''} ?? null;
+	}
+	foreach ($fields as $field) {
+		if ($tag !== ($field->version ?? null)) {
+			return null;
+		}
+		$field->version = $next;
+	}
+	$after = preg_replace('/("version"\s*:\s*")' . preg_quote($tag, '/') . '"/', '${1}' . $next . '"', $body, count($fields));
+	// A dependency can have the same version, so make sure that the right fields changed.
+	if (json_encode($data, JSON_THROW_ON_ERROR) !== json_encode(json_decode($after, false, 512, JSON_THROW_ON_ERROR), JSON_THROW_ON_ERROR)) {
+		throw new RuntimeException("Cannot find the version fields in the text of {$file}.");
+	}
+	return $after;
+}
+
+/** The version contains the number of the bump commit itself, so the patch is good for one revision only. */
+function post_bump(string $branch, string $svn_url, ?callable $svn = null): array {
+	$refuse = static fn(array $findings): array => array('code' => 2, 'stdout' => '', 'stderr' => implode("\n", $findings) . "\nFAIL: see findings above.\n");
+	$head   = trim(svn_read(array('info', '--show-item', 'revision', $svn_url), $svn));
+	if (1 !== preg_match('/^\d+$/D', $head)) {
+		throw new RuntimeException('svn info returned no revision.');
+	}
+	$revision     = (int) $head + 1;
+	$base         = "{$svn_url}/branches/{$branch}";
+	$version_file = 'src/wp-includes/version.php';
+	$body         = svn_read(array('cat', "{$base}/{$version_file}@{$head}"), $svn);
+	$version      = parse_wp_version($body);
+	if ("{$branch}-src" === $version) {
+		return $refuse(array("Branch {$branch}: version '{$version}' is a major release. This mode does not support the first bump after a major release."));
+	}
+	if (1 !== preg_match('/^' . preg_quote($branch, '/') . '\.([1-9]\d*)-src$/D', $version, $match)) {
+		return $refuse(array("Branch {$branch}: version '{$version}' is not '{$branch}.Z-src'. The post-release bump landed already, or the release bump did not."));
+	}
+	$tag      = substr($version, 0, -4);
+	$next     = $branch . '.' . ((int) $match[1] + 1);
+	$bumped   = "{$next}-alpha-{$revision}-src";
+	$findings = array();
+	$warning  = '';
+
+	$history = svn_read(array('log', '--xml', '-v', '--stop-on-copy', "{$svn_url}/tags/{$tag}"), $svn, true);
+	if (null === $history) {
+		$findings[] = "Branch {$branch}: tag {$tag} does not exist. Create the tag before the post-release bump.";
+	} else {
+		$log  = simplexml_load_string($history, SimpleXMLElement::class, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+		$copy = false === $log ? '' : (string) ($log->xpath('logentry[last()]/paths/path/@copyfrom-rev')[0] ?? '');
+		if (1 !== preg_match('/^\d+$/D', $copy)) {
+			throw new RuntimeException("Tag {$tag} has no copy source with a numeric revision.");
+		}
+		$start = (int) $copy + 1;
+		$log   = simplexml_load_string(svn_read(array('log', '--xml', '-q', '-r', "{$start}:{$head}", '-l', '1', $base), $svn), SimpleXMLElement::class, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+		if (false === $log || 'log' !== $log->getName()) {
+			throw new RuntimeException('svn log returned invalid branch history.');
+		}
+		if (count($log->logentry)) {
+			$warning = "WARNING: branch {$branch} changed in r{$log->logentry['revision']}, after tag {$tag} was made. The audit looks only at that change, so it cannot check this bump.\n";
+		}
+	}
+
+	$after = preg_replace('/(\$wp_version\s*=\s*([\'"]))' . preg_quote($version, '/') . '\2/', '${1}' . $bumped . '${2}', $body, -1, $count);
+	if (1 !== $count || $bumped !== parse_wp_version($after)) {
+		throw new RuntimeException("Cannot find one wp_version assignment in the text of {$version_file}.");
+	}
+	$files = array($version_file);
+	$patch = line_diff($version_file, $body, $after, $head);
+	foreach (array('composer.json', 'package.json', 'package-lock.json') as $file) {
+		$body = svn_read(array('cat', "{$base}/{$file}@{$head}"), $svn, true);
+		if (null === $body) {
+			continue;
+		}
+		try {
+			$after = bump_json($file, $body, $tag, $next);
+		} catch (JsonException $error) {
+			throw new RuntimeException("Invalid JSON in {$file}: {$error->getMessage()}");
+		}
+		if (null === $after) {
+			$findings[] = "Branch {$branch}: {$file} version fields do not read '{$tag}'.";
+			continue;
+		}
+		$files[] = $file;
+		$patch  .= line_diff($file, $body, $after, $head);
+	}
+	if ($findings) {
+		return $refuse($findings);
+	}
+
+	$paths  = implode(' ', $files);
+	$lines  = "grep -E '^[+-](\$|[^+-])'";
+	// svn patch exits 0 when it rejects a hunk, so compare the result with the patch.
+	// The checks before svn patch stop a run in another branch or a tag, a patch from an earlier run, and local changes.
+	$commit = "svn info --show-item url | grep -q '/branches/{$branch}\$' && grep -qF {$bumped} post-bump.diff && [ -z \"\$(svn status -q {$paths})\" ] && svn patch post-bump.diff && [ \"\$(svn diff --internal-diff {$paths} | {$lines})\" = \"\$({$lines} post-bump.diff)\" ]"
+		. " && [ \"\$(svn info --show-item revision '^/')\" = {$head} ] && svn commit -m \"Post WordPress {$tag} version bump.\" {$paths}";
+	$audit  = "php svn-tags.php --audit --tags={$tag}" . (DEFAULT_SVN === $svn_url ? '' : " --svn={$svn_url}");
+	$stderr = "Branch {$branch}: {$version} -> {$bumped}\n"
+		. "Newest revision: r{$head}. This patch is correct only if the bump lands as r{$revision}.\n"
+		. $warning
+		. "\nSave the patch as post-bump.diff in the root of a clean working copy of branches/{$branch}. Run this line there:\n\n{$commit}\n\n"
+		. "If the line prints nothing, it changed no files. Make sure that you are in branches/{$branch}, that post-bump.diff is from this run, and that 'svn status -q' shows no local changes.\n\n"
+		. "If it applied the patch but committed nothing, run this, then start again with a new patch:\n\nsvn revert {$paths}\n\n"
+		. "If it commits a revision other than r{$revision}, the version on the branch is wrong. Correct the number in {$version_file} by hand in a new commit.\n\n"
+		. ('' === $warning ? "After the commit, audit it:\n\n{$audit}\n" : "The audit cannot check this bump. After the commit, check that this prints {$revision}:\n\nsvn info --show-item last-changed-revision {$version_file}\n");
+	return array('code' => 0, 'stdout' => $patch, 'stderr' => $stderr);
+}
+
 /** Injectable input and clock keep the complete CLI decision path testable offline. */
 function run(array $argv, ?callable $svn = null, ?string $input = null, ?int $now = null): array {
 	try {
@@ -540,7 +688,7 @@ function run(array $argv, ?callable $svn = null, ?string $input = null, ?int $no
 			if ('--help' === $arg) {
 				return array('code' => 0, 'stdout' => USAGE . "\n", 'stderr' => '');
 			}
-			if (in_array($arg, array('--generate', '--verify', '--audit'), true)) {
+			if (in_array($arg, array('--generate', '--verify', '--audit', '--post-bump'), true)) {
 				if (null !== $mode) {
 					throw new InvalidArgumentException('Choose exactly one mode.');
 				}
@@ -557,18 +705,25 @@ function run(array $argv, ?callable $svn = null, ?string $input = null, ?int $no
 			throw new InvalidArgumentException('Use --branch-start and --branch-end together, without --branches.');
 		}
 		$generate = '--generate' === $mode;
-		if ('--audit' === $mode && $age_given) {
-			throw new InvalidArgumentException('--min-age does not apply to --audit.');
+		$post_bump = '--post-bump' === $mode;
+		if (('--audit' === $mode || $post_bump) && $age_given) {
+			throw new InvalidArgumentException("--min-age does not apply to {$mode}.");
 		}
 		if (isset($options['tags']) && ('--audit' !== $mode || isset($options['file']))) {
 			throw new InvalidArgumentException('--tags applies only to --audit, without --file.');
 		}
-		if (null === $mode || ($generate && ((!isset($options['branches']) && !$ranged) || isset($options['file'])))) {
+		if (null === $mode || (($generate || $post_bump) && ((!isset($options['branches']) && !$ranged) || isset($options['file'])))) {
 			throw new InvalidArgumentException(USAGE);
 		}
 		$svn_url  = parse_svn_url($options['svn']);
 		$min_age  = parse_duration($options['min-age']);
 		$expected = $ranged ? branch_range($options['branch-start'], $options['branch-end']) : (isset($options['branches']) ? parse_branches($options['branches']) : null);
+		if ($post_bump) {
+			if (1 !== count($expected)) {
+				throw new InvalidArgumentException('--post-bump takes exactly one branch. Each commit changes the revision number.');
+			}
+			return post_bump($expected[0], $svn_url, $svn);
+		}
 		$entries  = array();
 		if ($generate) {
 			foreach ($expected as $branch) {
