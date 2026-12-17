@@ -77,11 +77,11 @@ The number in the version must be the revision of the bump commit itself. The to
 
 1. Run `php svn-tags.php --post-bump --branches=7.1 > post-bump.diff`.
 2. Put `post-bump.diff` in the root of a clean working copy of the branch.
-3. Run the command line that the tool printed to stderr. It checks that you are in the correct branch and that the patch is the one from this run. It applies the patch and checks that the changes are exactly those of the patch. Then it reads the newest revision again, and commits only if that is still the one used. About one second remains in which another commit can take the number, or longer if `svn commit` asks for a password.
-   - If the line prints nothing, it changed no files. Make sure that you are in the correct branch and that `post-bump.diff` is from this run. Do not revert.
+3. Run the command line that the tool printed to stderr. It checks that you are in the correct branch, that the patch is the one from this run, and that the files have no local changes. It applies the patch and checks that the changes are exactly those of the patch. Then it reads the newest revision of the repository that gets the commit, and commits only if that is still the one used. About one second remains in which another commit can take the number, or longer if `svn commit` asks for a password.
+   - If the line prints nothing, it changed no files. Make sure that you are in the correct branch, that `post-bump.diff` is from this run, and that the files have no local changes. Do not revert your own changes to get past this check.
    - If it applied the patch but committed nothing, run the printed `svn revert` line and start again with a new patch.
    - If the commit got a different revision, the version on the branch is wrong. Correct the number in `version.php` by hand in a new commit. The tool cannot make that patch.
-4. Run the audit command that the tool printed.
+4. Run the audit command that the tool printed. If the branch changed after the tag was made, the tool prints a command that shows the revision of the bump instead.
 
 The patch changes `$wp_version` in `src/wp-includes/version.php`, `version` in `composer.json` and `package.json`, and `version` and `packages[""].version` in `package-lock.json`. Spacing stays as it is. A JSON file that the branch does not have is skipped.
 
@@ -93,6 +93,8 @@ These are findings, and suppress the patch:
 - A `version` field in a JSON file does not read `X.Y.Z`. This includes branches 6.7 and older, where `composer.json` has no `version` or `package-lock.json` has no `packages[""]`, and the audit needs these fields.
 
 If the branch changed after the tag was made, the tool warns but still prints the patch. The audit looks only at the first change after the tag, so it cannot check the bump in that case.
+
+A file that contains a carriage return is a tool error, because `svn patch` would read its lines differently.
 
 The exit codes above also apply: 0 for a patch, 2 for findings, and 1 for input or tool errors.
 

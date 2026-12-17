@@ -540,6 +540,10 @@ function line_diff(string $path, string $before, string $after, string $revision
 	if (!$changed || count($old) !== count($new)) {
 		throw new RuntimeException("Cannot make a patch for {$path}.");
 	}
+	// svn patch also ends a line at a lone CR, so it would read other lines than this patch shows.
+	if (str_contains($before, "\r")) {
+		throw new RuntimeException("{$path} contains a carriage return. Cannot make a patch for it.");
+	}
 	$hunks = array();
 	foreach ($changed as $line) {
 		$end = min($last, $line + 3);
@@ -659,18 +663,18 @@ function post_bump(string $branch, string $svn_url, ?callable $svn = null): arra
 	$paths  = implode(' ', $files);
 	$lines  = "grep -E '^[+-](\$|[^+-])'";
 	// svn patch exits 0 when it rejects a hunk, so compare the result with the patch.
-	// The first two checks stop a run in another branch or a tag, and a patch from an earlier run.
-	$commit = "svn info --show-item url | grep -q '/branches/{$branch}\$' && grep -qF {$bumped} post-bump.diff && svn patch post-bump.diff && [ \"\$(svn diff --internal-diff {$paths} | {$lines})\" = \"\$({$lines} post-bump.diff)\" ]"
-		. " && [ \"\$(svn info --show-item revision {$svn_url})\" = {$head} ] && svn commit -m \"Post WordPress {$tag} version bump.\" {$paths}";
+	// The checks before svn patch stop a run in another branch or a tag, a patch from an earlier run, and local changes.
+	$commit = "svn info --show-item url | grep -q '/branches/{$branch}\$' && grep -qF {$bumped} post-bump.diff && [ -z \"\$(svn status -q {$paths})\" ] && svn patch post-bump.diff && [ \"\$(svn diff --internal-diff {$paths} | {$lines})\" = \"\$({$lines} post-bump.diff)\" ]"
+		. " && [ \"\$(svn info --show-item revision '^/')\" = {$head} ] && svn commit -m \"Post WordPress {$tag} version bump.\" {$paths}";
 	$audit  = "php svn-tags.php --audit --tags={$tag}" . (DEFAULT_SVN === $svn_url ? '' : " --svn={$svn_url}");
 	$stderr = "Branch {$branch}: {$version} -> {$bumped}\n"
 		. "Newest revision: r{$head}. This patch is correct only if the bump lands as r{$revision}.\n"
 		. $warning
 		. "\nSave the patch as post-bump.diff in the root of a clean working copy of branches/{$branch}. Run this line there:\n\n{$commit}\n\n"
-		. "If the line prints nothing, it changed no files. Make sure that you are in branches/{$branch} and that post-bump.diff is from this run.\n\n"
+		. "If the line prints nothing, it changed no files. Make sure that you are in branches/{$branch}, that post-bump.diff is from this run, and that 'svn status -q' shows no local changes.\n\n"
 		. "If it applied the patch but committed nothing, run this, then start again with a new patch:\n\nsvn revert {$paths}\n\n"
 		. "If it commits a revision other than r{$revision}, the version on the branch is wrong. Correct the number in {$version_file} by hand in a new commit.\n\n"
-		. "After the commit, audit it:\n\n{$audit}\n";
+		. ('' === $warning ? "After the commit, audit it:\n\n{$audit}\n" : "The audit cannot check this bump. After the commit, check that this prints {$revision}:\n\nsvn info --show-item last-changed-revision {$version_file}\n");
 	return array('code' => 0, 'stdout' => $patch, 'stderr' => $stderr);
 }
 

@@ -606,7 +606,7 @@ check('post-bump patch headers', true, str_starts_with($result['stdout'], "Index
 check('post-bump patch marks a missing final newline', 1, substr_count($result['stdout'], "\n }\n\\ No newline at end of file\n"));
 check('post-bump reports versions', true, str_contains($result['stderr'], "Branch 6.5: 6.5.12-src -> 6.5.13-alpha-1220-src\n"));
 check('post-bump reports revision', true, str_contains($result['stderr'], 'Newest revision: r1219.'));
-check('post-bump prints one commit line', 1, preg_match('/^svn info --show-item url \| grep -q \'\/branches\/6\.5\$\' && grep -qF 6\.5\.13-alpha-1220-src post-bump\.diff && svn patch post-bump\.diff && .* && \[ "\$\(svn info --show-item revision https:\/\/develop\.svn\.wordpress\.org\)" = 1219 \] && svn commit -m "Post WordPress 6\.5\.12 version bump\." ' . preg_quote(implode(' ', BUMP_FILES), '/') . '$/m', $result['stderr']));
+check('post-bump prints one commit line', 1, preg_match('/^svn info --show-item url \| grep -q \'\/branches\/6\.5\$\' && grep -qF 6\.5\.13-alpha-1220-src post-bump\.diff && \[ -z "\$\(svn status -q ' . preg_quote(implode(' ', BUMP_FILES), '/') . '\)" \] && svn patch post-bump\.diff && .* && \[ "\$\(svn info --show-item revision \'\^\/\'\)" = 1219 \] && svn commit -m "Post WordPress 6\.5\.12 version bump\." ' . preg_quote(implode(' ', BUMP_FILES), '/') . '$/m', $result['stderr']));
 check('post-bump commit line compares the result with the patch', true, str_contains($result['stderr'], '[ "$(svn diff --internal-diff ' . implode(' ', BUMP_FILES) . " | grep -E '^[+-](\$|[^+-])')\" = \"\$(grep -E '^[+-](\$|[^+-])' post-bump.diff)\" ]"));
 check('post-bump limits the revert to an applied patch', true, str_contains($result['stderr'], "If it applied the patch but committed nothing, run this, then start again with a new patch:\n\nsvn revert " . implode(' ', BUMP_FILES) . "\n"));
 check('post-bump explains a commit with another revision', true, str_contains($result['stderr'], 'If it commits a revision other than r1220, the version on the branch is wrong.'));
@@ -637,6 +637,8 @@ $result = bump(fake_bump('6.5', 1219, $files, '', '<log><logentry revision="1218
 check('post-bump prints the patch when the branch changed after the tag', 0, $result['code']);
 check('post-bump still has a patch with the warning', true, str_starts_with($result['stdout'], 'Index: '));
 check('post-bump warns that the audit cannot check the bump', true, str_contains($result['stderr'], 'WARNING: branch 6.5 changed in r1218, after tag 6.5.12 was made.'));
+check('post-bump with the warning checks the revision instead of the audit', true, str_ends_with($result['stderr'], "check that this prints 1220:\n\nsvn info --show-item last-changed-revision src/wp-includes/version.php\n"));
+check('post-bump with the warning prints no audit command', false, str_contains($result['stderr'], '--audit'));
 $result = bump(fake_bump('6.5', 1219, array('composer.json' => null) + $files));
 check('post-bump accepts a branch without composer.json', 0, $result['code']);
 check('post-bump commits only the files that exist', false, str_contains($result['stderr'], 'composer.json'));
@@ -669,6 +671,7 @@ $cases = array(
 	'bad branch history'   => array(fake_bump('6.5', 1219, $files, '', '<log>'), 'svn log returned invalid branch history.'),
 	'invalid JSON'         => array(fake_bump('6.5', 1219, array('package.json' => '{') + $files), 'Invalid JSON in package.json:'),
 	'dependency first'     => array(fake_bump('6.5', 1219, array('package.json' => "{\n\"example\": {\"version\": \"6.5.12\"},\n\"version\": \"6.5.12\"\n}\n") + $files), 'Cannot find the version fields in the text of package.json.'),
+	'carriage return'      => array(fake_bump('6.5', 1219, array('package.json' => str_replace("\t\"private", "\r\t\"private", $files['package.json'])) + $files), 'package.json contains a carriage return.'),
 	'version in a comment' => array(fake_bump('6.5', 1219, array('src/wp-includes/version.php' => "<?php\n// \$wp_version = '6.5.12-src';\n\$wp_version = '6.5.12-src';\n") + $files), 'Cannot find one wp_version assignment'),
 );
 foreach ($cases as $name => [$reader, $message]) {
