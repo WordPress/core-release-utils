@@ -666,7 +666,7 @@ function post_bump(string $branch, string $svn_url, ?callable $svn = null): arra
 	// The checks before svn patch stop a run in another branch or a tag, a patch from an earlier run, and local changes.
 	$commit = "svn info --show-item url | grep -q '/branches/{$branch}\$' && grep -qF {$bumped} post-bump.diff && [ -z \"\$(svn status -q {$paths})\" ] && svn patch post-bump.diff && [ \"\$(svn diff --internal-diff {$paths} | {$lines})\" = \"\$({$lines} post-bump.diff)\" ]"
 		. " && [ \"\$(svn info --show-item revision '^/')\" = {$head} ] && svn commit -m \"Post WordPress {$tag} version bump.\" {$paths}";
-	$audit  = "php svn-tags.php --audit --tags={$tag}" . (DEFAULT_SVN === $svn_url ? '' : " --svn={$svn_url}");
+	$audit  = 'php ' . escapeshellarg(__FILE__) . " --audit --tags={$tag}" . (DEFAULT_SVN === $svn_url ? '' : " --svn={$svn_url}");
 	$stderr = "Branch {$branch}: {$version} -> {$bumped}\n"
 		. "Newest revision: r{$head}. This patch is correct only if the bump lands as r{$revision}.\n"
 		. $warning

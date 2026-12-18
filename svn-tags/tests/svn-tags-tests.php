@@ -610,7 +610,7 @@ check('post-bump prints one commit line', 1, preg_match('/^svn info --show-item 
 check('post-bump commit line compares the result with the patch', true, str_contains($result['stderr'], '[ "$(svn diff --internal-diff ' . implode(' ', BUMP_FILES) . " | grep -E '^[+-](\$|[^+-])')\" = \"\$(grep -E '^[+-](\$|[^+-])' post-bump.diff)\" ]"));
 check('post-bump limits the revert to an applied patch', true, str_contains($result['stderr'], "If it applied the patch but committed nothing, run this, then start again with a new patch:\n\nsvn revert " . implode(' ', BUMP_FILES) . "\n"));
 check('post-bump explains a commit with another revision', true, str_contains($result['stderr'], 'If it commits a revision other than r1220, the version on the branch is wrong.'));
-check('post-bump prints the audit command last', true, str_ends_with($result['stderr'], "\nphp svn-tags.php --audit --tags=6.5.12\n"));
+check('post-bump prints the audit command last', true, str_ends_with($result['stderr'], "\nphp " . escapeshellarg(dirname(__DIR__) . '/svn-tags.php') . " --audit --tags=6.5.12\n"));
 check('post-bump has no warning', false, str_contains($result['stderr'], 'WARNING'));
 check('audit accepts the post-bump patch', array('r1220', array()), audit_post_bump('6.5', '6.5.12', '1210', 'Tag', DEFAULT_SVN, fake_audit(array('6.5.12' => array('post' => array('before' => $files, 'after' => $after))))));
 
